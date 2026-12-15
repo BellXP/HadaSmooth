@@ -25,6 +25,7 @@ from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.quantization.utils import get_quant_config_or_none
 from megatron.core.tensor_parallel import gather_from_sequence_parallel_region
 from megatron.core.transformer.enums import CudaGraphScope, ModelType
+from megatron.core.transformer.hadamard import HadamardRotator
 from megatron.core.transformer.multi_token_prediction import (
     MultiTokenPredictionBlock,
     mtp_on_this_rank,
@@ -82,6 +83,10 @@ class GPTModel(LanguageModule):
             The value must be a float larger than 1.0. Defaults to None.
         pg_collection (ProcessGroupCollection): Model communication process groups
     """
+
+    # GPTModel wires `--hadamard-lm-head` at every LM-head call site (main head, MTP,
+    # and speculative-decoding MTP).
+    supports_hadamard_lm_head = True
 
     def __init__(
         self,
@@ -223,6 +228,9 @@ class GPTModel(LanguageModule):
                 pg_collection=self.pg_collection,
             )
 
+        # Optional fixed Hadamard rotation before the LM head (HadaSmooth).
+        self.lm_head_hadamard = None
+
         # Output
         if self.post_process:
 
@@ -259,6 +267,13 @@ class GPTModel(LanguageModule):
                 grad_output_buffer=self.grad_output_buffer,
                 tp_group=self.pg_collection.tp,
             )
+
+            if getattr(config, 'hadamard_lm_head', False):
+                self.lm_head_hadamard = HadamardRotator(
+                    config.hidden_size,
+                    dtype=config.params_dtype,
+                    impl=getattr(config, 'hadamard_transform_impl', 'dense'),
+                )
 
         if self.pre_process or self.post_process or self.mtp_process:
             self.setup_embeddings_and_output_layer()
@@ -645,6 +660,7 @@ class GPTModel(LanguageModule):
                     loss_mask=loss_mask,
                     output_layer=self.output_layer,
                     output_weight=output_weight,
+                    head_input_transform=self.lm_head_hadamard,
                     runtime_gather_output=runtime_gather_output,
                     is_training=self.training,
                     compute_language_model_loss=self.compute_language_model_loss,
@@ -673,6 +689,9 @@ class GPTModel(LanguageModule):
                 # then back to [S’, B, H] for the output layer.
                 reshaped = hidden_states.squeeze(1).unsqueeze(0)
                 hidden_states = inference_context.last_token_logits(reshaped).unsqueeze(1)
+
+        if self.lm_head_hadamard is not None:
+            hidden_states = self.lm_head_hadamard(hidden_states)
 
         logits, _ = self.output_layer(
             hidden_states, weight=output_weight, runtime_gather_output=runtime_gather_output
@@ -746,8 +765,12 @@ class GPTModel(LanguageModule):
         if self.share_embeddings_and_output_weights:
             output_weight = self.shared_embedding_or_output_weight()
 
+        prediction_hidden = mtp_hidden
+        if self.lm_head_hadamard is not None:
+            prediction_hidden = self.lm_head_hadamard(prediction_hidden)
+
         logits, _ = self.output_layer(
-            mtp_hidden, weight=output_weight, runtime_gather_output=runtime_gather_output
+            prediction_hidden, weight=output_weight, runtime_gather_output=runtime_gather_output
         )
         logits = self._scale_logits(logits)
 

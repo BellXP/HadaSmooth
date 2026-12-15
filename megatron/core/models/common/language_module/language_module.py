@@ -41,10 +41,19 @@ class LanguageModule(MegatronModule):
         pg_collection (ProcessGroupCollection): Model communication process groups
     """
 
+    # Whether the model wires `--hadamard-lm-head` at every LM-head call site (GPTModel).
+    supports_hadamard_lm_head: bool = False
+
     def __init__(
         self, config: TransformerConfig, pg_collection: Optional[ProcessGroupCollection] = None
     ) -> None:
         super().__init__(config=config)
+        if getattr(config, 'hadamard_lm_head', False) and not type(self).supports_hadamard_lm_head:
+            raise NotImplementedError(
+                '--hadamard-lm-head / hadamard_lm_head is only wired into GPTModel '
+                f'({type(self).__name__} does not rotate its LM-head input). Use '
+                '--hadamard-embedding for a model-agnostic embedding-side rotation.'
+            )
         self._set_attention_backend()
         if pg_collection is None:
             pg_collection = ProcessGroupCollection.use_mpu_process_groups()

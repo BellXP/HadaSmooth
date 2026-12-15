@@ -622,6 +622,7 @@ def process_mtp_loss(
     cp_group: Optional[torch.distributed.ProcessGroup] = None,
     packed_seq_params: Optional[PackedSeqParams] = None,
     scale_logits_fn: Optional[Callable[[Tensor], Tensor]] = None,
+    head_input_transform: Optional[Callable[[Tensor], Tensor]] = None,
 ) -> Tensor:
     """Process Multi-Token Prediction (MTP) loss computation.
 
@@ -642,6 +643,8 @@ def process_mtp_loss(
         packed_seq_params (Optional[PackedSeqParams]): Packed sequence parameters.
         scale_logits_fn (Optional[Callable[[Tensor], Tensor]]): Optional function to
             scale logits before loss computation (e.g., MuP output scaling).
+        head_input_transform (Optional[Callable[[Tensor], Tensor]]): Optional fixed
+            transform (e.g., HadaSmooth Hadamard rotation) applied before output_layer.
 
     Returns:
         Tensor: Updated hidden states after MTP loss processing (first chunk only).
@@ -662,8 +665,11 @@ def process_mtp_loss(
     original_num_tokens = loss_mask.sum()
 
     for mtp_layer_number in range(config.mtp_num_layers):
+        mtp_head_input = hidden_states_list[mtp_layer_number + 1]
+        if head_input_transform is not None:
+            mtp_head_input = head_input_transform(mtp_head_input)
         mtp_logits, _ = output_layer(
-            hidden_states_list[mtp_layer_number + 1],
+            mtp_head_input,
             weight=output_weight,
             runtime_gather_output=runtime_gather_output,
         )

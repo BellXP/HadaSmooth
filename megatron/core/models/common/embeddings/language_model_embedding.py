@@ -6,6 +6,7 @@ import torch
 from torch import Tensor
 
 from megatron.core import tensor_parallel
+from megatron.core.transformer.hadamard import HadamardRotator
 from megatron.core.transformer.module import MegatronModule
 from megatron.core.transformer.transformer_config import TransformerConfig
 from megatron.core.utils import get_tensor_model_parallel_group_if_none, nvtx_decorator
@@ -85,6 +86,17 @@ class LanguageModelEmbedding(MegatronModule):
         # Embeddings dropout
         self.embedding_dropout = torch.nn.Dropout(self.config.hidden_dropout)
 
+        # Optional fixed orthonormal Hadamard rotation applied to the embedding output.
+        self.hadamard_rotator = (
+            HadamardRotator(
+                self.config.hidden_size,
+                dtype=self.config.params_dtype,
+                impl=getattr(self.config, 'hadamard_transform_impl', 'dense'),
+            )
+            if getattr(self.config, 'hadamard_embedding', False)
+            else None
+        )
+
     def zero_parameters(self):
         """Zero out all parameters in embedding."""
         self.word_embeddings.weight.data.fill_(0)
@@ -151,4 +163,6 @@ class LanguageModelEmbedding(MegatronModule):
         else:
             embeddings = self.embedding_dropout(embeddings)
 
+        if self.hadamard_rotator is not None:
+            embeddings = self.hadamard_rotator(embeddings)
         return embeddings

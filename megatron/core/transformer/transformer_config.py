@@ -1024,6 +1024,21 @@ class TransformerConfig(ModelParallelConfig):
     min_offloaded_tensor_size: int = 1024 * 1024
     """The minimum size of the tensor to be offloaded."""
 
+    hadamard_embedding: bool = False
+    """Apply a fixed normalized Hadamard rotation to the embedding output before the
+    decoder. Parameter-free (non-persistent buffers); hidden_size must admit a supported
+    Kronecker Hadamard factorization."""
+
+    hadamard_lm_head: bool = False
+    """HadaSmooth: apply a fixed normalized Hadamard rotation between the final LayerNorm
+    and the LM head (main head and MTP heads in GPTModel). Parameter-free; folds into the
+    LM head weight (W <- W H) at inference for zero runtime overhead."""
+
+    hadamard_transform_impl: Literal['dense', 'fast', 'fast_triton'] = 'dense'
+    """Implementation backend for Hadamard rotations: dense (n x n GEMM), fast (factorized
+    FWHT butterflies + tiny Paley GEMMs), or fast_triton (fused Triton kernel for plans
+    with one dense atom and one power-of-two Sylvester atom, e.g. 1280 = 20 x 64)."""
+
     def __post_init__(self):
         """Python dataclass method that is used to modify attributes after initialization.
         See https://docs.python.org/3/library/dataclasses.html#post-init-processing for more
@@ -2251,6 +2266,25 @@ class TransformerConfig(ModelParallelConfig):
             assert (
                 self.attention_backend == AttnBackend.flash
             ), "Batch invariant mode only supports FlashAttention"
+
+        if self.hadamard_transform_impl not in ('dense', 'fast', 'fast_triton'):
+            raise ValueError(
+                "hadamard_transform_impl must be 'dense', 'fast', or 'fast_triton', "
+                f"got {self.hadamard_transform_impl!r}."
+            )
+        if self.hadamard_embedding or self.hadamard_lm_head:
+            from megatron.core.transformer.hadamard import (
+                hadamard_order_supported,
+                hadamard_transform_plan,
+            )
+            if not hadamard_order_supported(self.hidden_size):
+                raise ValueError(
+                    f'Hadamard rotation requires a supported hidden_size order, '
+                    f'got hidden_size={self.hidden_size}.'
+                )
+            if self.hadamard_transform_impl == 'fast_triton':
+                from megatron.core.transformer.hadamard_triton import split_plan_fast_triton
+                split_plan_fast_triton(hadamard_transform_plan(self.hidden_size))
 
 
 @dataclass

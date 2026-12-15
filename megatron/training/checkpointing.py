@@ -172,6 +172,16 @@ def check_checkpoint_args(checkpoint_args):
         _compare('tensor_model_parallel_size')
         _compare('pipeline_model_parallel_size')
 
+    # Hadamard basis guard (asymmetric): checkpoints trained with a Hadamard rotation
+    # store downstream weights in the rotated basis and must not be loaded without the flag.
+    for _had_flag in ('hadamard_embedding', 'hadamard_lm_head'):
+        if getattr(checkpoint_args, _had_flag, False) and not getattr(args, _had_flag, False):
+            assert False, (
+                f"{_had_flag} is set in the checkpoint args but not in the current args: "
+                "the checkpoint weights are in the rotated Hadamard basis and cannot be "
+                f"loaded without --{_had_flag.replace('_', '-')}."
+            )
+
 
 def isfile(filename) -> bool:
     if MultiStorageClientFeature.is_enabled():

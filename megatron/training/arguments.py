@@ -2028,6 +2028,10 @@ def _add_network_size_args(parser):
                        help='Number of encoder transformer layers.')
     group.add_argument('--decoder-num-layers', type=int, default=None,
                        help='Number of decoder transformer layers.')
+    group.add_argument('--freeze-final-layernorm', action='store_true',
+                       help='Freeze decoder.final_layernorm.weight (gamma == 1 from scratch or '
+                       'checkpoint value on resume): max_lr=min_lr=0, wd_mult=0, plus '
+                       'snapshot/forward-hook restoration under overlap_param_gather.')
     group.add_argument('--group-query-attention', action='store_true',
                           help='Use group-query attention.')
     group.add_argument('--window-size', type=tuple_type, default=None,

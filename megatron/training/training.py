@@ -1562,6 +1562,382 @@ def get_optimizer_param_scheduler(optimizer):
     return opt_param_scheduler
 
 
+# Match only the main decoder final LayerNorm weight (avoiding MTP final_layernorm weights).
+_FINAL_LAYERNORM_PARAM_GLOBS = (
+    "*decoder.final_layernorm.weight",
+    "final_layernorm.weight",
+)
+
+
+def _is_final_layernorm_param_name(name: str) -> bool:
+    return name.endswith("decoder.final_layernorm.weight") or name == "final_layernorm.weight"
+
+
+# attr_name -> [(model_param, frozen_tensor), ...]
+_FROZEN_PARAM_SNAPSHOTS: dict[str, list] = {}
+# attr_name -> [hook_handle, ...]
+_FROZEN_PARAM_HOOK_HANDLES: dict[str, list] = {}
+
+
+def _iter_unwrapped_chunks(model):
+    chunks = model if isinstance(model, list) else [model]
+    for chunk in chunks:
+        unwrapped = chunk
+        while hasattr(unwrapped, "module"):
+            unwrapped = unwrapped.module
+        yield unwrapped
+
+
+def _iter_leaf_megatron_optimizers(optimizer):
+    """Unwrap ChainedOptimizer into leaf Megatron optimizer instances."""
+    if optimizer is None:
+        return
+    chained = getattr(optimizer, "chained_optimizers", None)
+    if chained:
+        for opt in chained:
+            yield from _iter_leaf_megatron_optimizers(opt)
+    else:
+        yield optimizer
+
+
+def _frozen_param_id_set(attr_name: str) -> set:
+    return {id(p) for p, _ in (_FROZEN_PARAM_SNAPSHOTS.get(attr_name) or [])}
+
+
+def _frozen_param_data_ptr_set(attr_name: str) -> set:
+    return {p.data_ptr() for p, _ in (_FROZEN_PARAM_SNAPSHOTS.get(attr_name) or [])}
+
+
+def _is_frozen_model_param(param, attr_name: str, frozen_ids: set, frozen_ptrs: set) -> bool:
+    if param is None:
+        return False
+    return (
+        id(param) in frozen_ids
+        or param.data_ptr() in frozen_ptrs
+        or getattr(param, attr_name, False)
+    )
+
+
+def _zero_lr_on_param_group(group) -> int:
+    group["max_lr"] = 0.0
+    group["min_lr"] = 0.0
+    group["wd_mult"] = 0.0
+    group["default_config"] = False
+    if isinstance(group.get("lr"), torch.Tensor):
+        group["lr"].fill_(0.0)
+    else:
+        group["lr"] = 0.0
+    return len(group.get("params", ()) or ())
+
+
+def _force_zero_lr_on_tagged_freeze_groups(optimizer, attr_name: str) -> int:
+    """Pin lr=0 and wd_mult=0 on optimizer groups holding frozen parameters."""
+    frozen_ids = _frozen_param_id_set(attr_name)
+    frozen_ptrs = _frozen_param_data_ptr_set(attr_name)
+    snaps = _FROZEN_PARAM_SNAPSHOTS.get(attr_name) or []
+    n_params = 0
+    zeroed_group_ids = set()
+    for meg_opt in _iter_leaf_megatron_optimizers(optimizer):
+        inner = getattr(meg_opt, "optimizer", None)
+        groups = getattr(inner, "param_groups", None) if inner is not None else None
+        if groups is None:
+            groups = getattr(meg_opt, "param_groups", None)
+        if not groups:
+            continue
+
+        group_index_map = getattr(meg_opt, "model_param_group_index_map", None)
+        if group_index_map and snaps:
+            for param, _ in snaps:
+                entry = group_index_map.get(param)
+                if entry is None:
+                    for mp, idx_entry in group_index_map.items():
+                        if mp.data_ptr() == param.data_ptr():
+                            entry = idx_entry
+                            break
+                if entry is None:
+                    continue
+                group_index = entry[0] if isinstance(entry, tuple) else entry
+                if group_index in zeroed_group_ids or group_index >= len(groups):
+                    continue
+                groups[group_index][attr_name] = True
+                n_params += _zero_lr_on_param_group(groups[group_index])
+                zeroed_group_ids.add(group_index)
+
+        model_f16 = getattr(meg_opt, "model_float16_groups", None)
+        model_f32 = getattr(meg_opt, "model_fp32_groups", None)
+        if model_f16 is not None or model_f32 is not None:
+            for i in range(len(groups)):
+                if i in zeroed_group_ids:
+                    continue
+                model_params = []
+                if model_f16 is not None and i < len(model_f16):
+                    model_params.extend(model_f16[i])
+                if model_f32 is not None and i < len(model_f32):
+                    model_params.extend(model_f32[i])
+                hit = groups[i].get(attr_name, False) or any(
+                    _is_frozen_model_param(p, attr_name, frozen_ids, frozen_ptrs)
+                    for p in model_params
+                )
+                if not hit:
+                    continue
+                groups[i][attr_name] = True
+                n_params += _zero_lr_on_param_group(groups[i])
+                zeroed_group_ids.add(i)
+            continue
+
+        for gi, group in enumerate(groups):
+            if gi in zeroed_group_ids:
+                continue
+            params = group.get("params", ())
+            if not params:
+                continue
+            if not (
+                group.get(attr_name, False)
+                or any(
+                    _is_frozen_model_param(p, attr_name, frozen_ids, frozen_ptrs)
+                    for p in params
+                )
+            ):
+                continue
+            group[attr_name] = True
+            n_params += _zero_lr_on_param_group(group)
+            zeroed_group_ids.add(gi)
+    return n_params
+
+
+def _tag_params_by_name_predicate(model, predicate, attr_name: str) -> int:
+    n = 0
+    for unwrapped in _iter_unwrapped_chunks(model):
+        for name, param in unwrapped.named_parameters():
+            if predicate(name):
+                setattr(param, attr_name, True)
+                n += 1
+    return n
+
+
+def _tag_final_layernorm_params(model) -> int:
+    return _tag_params_by_name_predicate(
+        model, _is_final_layernorm_param_name, "freeze_final_layernorm"
+    )
+
+
+def _snapshot_tagged_frozen_params(model, attr_name: str) -> int:
+    snaps = []
+    for unwrapped in _iter_unwrapped_chunks(model):
+        for _, param in unwrapped.named_parameters():
+            if getattr(param, attr_name, False):
+                snaps.append((param, param.detach().float().cpu().clone()))
+    _FROZEN_PARAM_SNAPSHOTS[attr_name] = snaps
+    return len(snaps)
+
+
+def _find_param_range_on_optimizer(meg_opt, param):
+    if not hasattr(meg_opt, "_get_model_param_range_map"):
+        return None
+    gmap = getattr(meg_opt, "model_param_gbuf_map", None)
+    if not gmap:
+        return None
+    matched = None
+    if param in gmap:
+        matched = param
+    else:
+        ptr = param.data_ptr()
+        for mp in gmap.keys():
+            if mp is param or mp.data_ptr() == ptr:
+                matched = mp
+                break
+    if matched is None:
+        return None
+    try:
+        return meg_opt._get_model_param_range_map(matched)["param"]
+    except Exception:
+        return None
+
+
+@torch.no_grad()
+def _copy_frozen_param_to_main_shards(optimizer, attr_name: str) -> int:
+    snaps = _FROZEN_PARAM_SNAPSHOTS.get(attr_name) or []
+    if not snaps:
+        return 0
+    frozen_ids = _frozen_param_id_set(attr_name)
+    frozen_ptrs = _frozen_param_data_ptr_set(attr_name)
+    n = 0
+    synced_ptrs = set()
+
+    for meg_opt in _iter_leaf_megatron_optimizers(optimizer):
+        pairs = []
+        if getattr(meg_opt, "model_float16_groups", None) is not None:
+            pairs.append(
+                (meg_opt.model_float16_groups, meg_opt.shard_fp32_from_float16_groups)
+            )
+        if getattr(meg_opt, "model_fp32_groups", None) is not None:
+            pairs.append((meg_opt.model_fp32_groups, meg_opt.shard_fp32_groups))
+        for model_groups, shard_groups in pairs:
+            if shard_groups is None:
+                continue
+            for model_group, shard_group in zip(model_groups, shard_groups):
+                for model_param, shard_main in zip(model_group, shard_group):
+                    if shard_main is None or not _is_frozen_model_param(
+                        model_param, attr_name, frozen_ids, frozen_ptrs
+                    ):
+                        continue
+                    frozen_full = None
+                    for p, frozen in snaps:
+                        if p is model_param or p.data_ptr() == model_param.data_ptr():
+                            frozen_full = frozen
+                            break
+                    param_range = _find_param_range_on_optimizer(meg_opt, model_param)
+                    if frozen_full is not None and param_range is not None:
+                        shard_main.data.copy_(
+                            frozen_full.view(-1)[param_range.start : param_range.end]
+                            .to(device=shard_main.device, dtype=shard_main.dtype)
+                        )
+                    elif shard_main.numel() == model_param.numel():
+                        src = (
+                            frozen_full
+                            if frozen_full is not None
+                            else model_param.data.float().cpu()
+                        )
+                        shard_main.data.copy_(
+                            src.to(device=shard_main.device, dtype=shard_main.dtype).view_as(
+                                shard_main
+                            )
+                        )
+                    else:
+                        continue
+                    synced_ptrs.add(model_param.data_ptr())
+                    n += 1
+
+    for param, frozen in snaps:
+        if param.data_ptr() in synced_ptrs:
+            continue
+        main = getattr(param, "main_param", None)
+        if main is None:
+            continue
+        if main.numel() == param.numel():
+            main.data.copy_(
+                frozen.to(device=main.device, dtype=main.dtype).view_as(main)
+            )
+            synced_ptrs.add(param.data_ptr())
+            n += 1
+            continue
+        for meg_opt in _iter_leaf_megatron_optimizers(optimizer):
+            param_range = _find_param_range_on_optimizer(meg_opt, param)
+            if param_range is None:
+                continue
+            main.data.copy_(
+                frozen.view(-1)[param_range.start : param_range.end].to(
+                    device=main.device, dtype=main.dtype
+                )
+            )
+            synced_ptrs.add(param.data_ptr())
+            n += 1
+            break
+    return n
+
+
+@torch.no_grad()
+def _restore_tagged_frozen_params(optimizer, attr_name: str) -> int:
+    snaps = _FROZEN_PARAM_SNAPSHOTS.get(attr_name) or []
+    if not snaps:
+        return 0
+    for param, frozen in snaps:
+        param.data.copy_(frozen.to(device=param.device, dtype=param.dtype))
+    _copy_frozen_param_to_main_shards(optimizer, attr_name)
+    return len(snaps)
+
+
+@torch.no_grad()
+def _zero_frozen_param_grads(attr_name: str) -> int:
+    n = 0
+    for param, _ in _FROZEN_PARAM_SNAPSHOTS.get(attr_name) or []:
+        if param.grad is not None:
+            param.grad.zero_()
+        main_grad = getattr(param, "main_grad", None)
+        if main_grad is not None:
+            main_grad.zero_()
+        n += 1
+    return n
+
+
+def _install_frozen_param_forward_hooks(model, attr_name: str) -> int:
+    """Restore frozen parameters in a late forward_pre_hook (after overlap_param_gather)."""
+    snaps = _FROZEN_PARAM_SNAPSHOTS.get(attr_name) or []
+    if not snaps:
+        return 0
+    for h in _FROZEN_PARAM_HOOK_HANDLES.pop(attr_name, []):
+        try:
+            h.remove()
+        except Exception:
+            pass
+    handles = []
+    frozen_by_ptr = {p.data_ptr(): (p, frozen) for p, frozen in snaps}
+    for unwrapped in _iter_unwrapped_chunks(model):
+        for module in unwrapped.modules():
+            owned = [
+                frozen_by_ptr[p.data_ptr()]
+                for p in module.parameters(recurse=False)
+                if p.data_ptr() in frozen_by_ptr
+            ]
+            if not owned:
+                continue
+
+            def _make_hook(owned_snaps=owned):
+                @torch.no_grad()
+                def _hook(_module, _inputs):
+                    for param, frozen in owned_snaps:
+                        param.data.copy_(
+                            frozen.to(device=param.device, dtype=param.dtype)
+                        )
+
+                return _hook
+
+            handles.append(module.register_forward_pre_hook(_make_hook()))
+    _FROZEN_PARAM_HOOK_HANDLES[attr_name] = handles
+    return len(handles)
+
+
+def _reduce_freeze_count(n: int) -> int:
+    if not torch.distributed.is_available() or not torch.distributed.is_initialized():
+        return n
+    dev = torch.cuda.current_device() if torch.cuda.is_available() else "cpu"
+    t = torch.tensor([n], dtype=torch.int64, device=dev)
+    try:
+        group = mpu.get_data_parallel_group(with_context_parallel=True)
+    except Exception:
+        group = None
+    torch.distributed.all_reduce(t, op=torch.distributed.ReduceOp.SUM, group=group)
+    return int(t.item())
+
+
+def _apply_param_freeze_guards(optimizer, attr_name: str) -> int:
+    n_lr = _force_zero_lr_on_tagged_freeze_groups(optimizer, attr_name)
+    _restore_tagged_frozen_params(optimizer, attr_name)
+    return n_lr
+
+
+def _active_freeze_attr_names(args) -> list:
+    names = []
+    if getattr(args, "freeze_final_layernorm", False):
+        names.append("freeze_final_layernorm")
+    return names
+
+
+def _finalize_frozen_final_layernorm(model, optimizer) -> None:
+    _tag_final_layernorm_params(model)
+    n_snap = _snapshot_tagged_frozen_params(model, "freeze_final_layernorm")
+    n_forced = _apply_param_freeze_guards(optimizer, "freeze_final_layernorm")
+    n_main = _copy_frozen_param_to_main_shards(optimizer, "freeze_final_layernorm")
+    n_hooks = _install_frozen_param_forward_hooks(model, "freeze_final_layernorm")
+    n_forced_g = _reduce_freeze_count(n_forced)
+    n_main_g = _reduce_freeze_count(n_main)
+    print_rank_0(
+        f"> --freeze-final-layernorm: snapshot={n_snap}, "
+        f"lr0_group_shards_dp_sum={n_forced_g}, "
+        f"main_shards_synced_dp_sum={n_main_g}, forward_hooks={n_hooks}"
+    )
+
+
 def get_megatron_optimizer_config(args: Any) -> OptimizerConfig:
     """Return a Megatron optimizer config object from Megatron's arguments."""
 
@@ -1587,6 +1963,14 @@ def get_megatron_optimizer_config(args: Any) -> OptimizerConfig:
     #  can be added to as needed by the user, or replaced entirely with a custom override.
     config_overrides = get_standard_config_overrides(config=config)
 
+    if getattr(args, 'freeze_final_layernorm', False):
+        config_overrides[ParamKey(name=_FINAL_LAYERNORM_PARAM_GLOBS)] = {
+            'max_lr': 0.0,
+            'min_lr': 0.0,
+            'wd_mult': 0.0,
+            'freeze_final_layernorm': True,
+        }
+
     return config, config_overrides
 
 
@@ -1607,6 +1991,11 @@ def setup_model_and_optimizer(
     wrap_with_ddp = not skip_optimizer
     model = get_model(model_provider_func, model_type, wrap_with_ddp=wrap_with_ddp)
     unwrapped_model = unwrap_model(model)
+    if getattr(args, 'freeze_final_layernorm', False):
+        n_freeze_fln = _tag_final_layernorm_params(model)
+        print_rank_0(
+            f'> --freeze-final-layernorm: tagged {n_freeze_fln} final_ln gamma params (lr=0 / wd_mult=0)'
+        )
 
     one_logger and one_logger.log_metrics({"app_build_optimzer_start_time": one_logger_utils.get_timestamp_in_ms()})
     if skip_optimizer:
@@ -1725,9 +2114,13 @@ def setup_model_and_optimizer(
                 'load_checkpoint_time': timers('load-checkpoint').active_time(),
             }
         )
+        if getattr(args, 'freeze_final_layernorm', False):
+            _finalize_frozen_final_layernorm(model, optimizer)
     else:
         args.iteration = 0
         args.num_floating_point_operations_so_far = 0
+        if getattr(args, 'freeze_final_layernorm', False):
+            _finalize_frozen_final_layernorm(model, optimizer)
 
     # get model without FP16 and/or DDP wrappers
     if (
@@ -1791,6 +2184,9 @@ def train_step(forward_step_func, data_iterator, model, optimizer, opt_param_sch
             # If saving main_grads in this iteration, then all-reduce instead of reduce-scatter.
             model_chunk.force_all_reduce = save_wgrads_in_this_iteration
         optimizer.zero_grad()
+
+        for _freeze_attr in _active_freeze_attr_names(args):
+            _restore_tagged_frozen_params(optimizer, _freeze_attr)
 
         if has_nvidia_modelopt:
             # [ModelOpt]: Pipeline-parallel Distillation stacks student and teacher tensors
@@ -1873,6 +2269,10 @@ def train_step(forward_step_func, data_iterator, model, optimizer, opt_param_sch
 
     # Update parameters.
 
+    for _freeze_attr in _active_freeze_attr_names(args):
+        _zero_frozen_param_grads(_freeze_attr)
+        _force_zero_lr_on_tagged_freeze_groups(optimizer, _freeze_attr)
+        _restore_tagged_frozen_params(optimizer, _freeze_attr)
     timers('optimizer', log_level=1).start(barrier=args.barrier_with_L1_time)
     update_successful, grad_norm, num_zeros_in_grad = optimizer.step()
 
@@ -1902,6 +2302,8 @@ def train_step(forward_step_func, data_iterator, model, optimizer, opt_param_sch
     if update_successful:
         increment = get_num_microbatches() * args.micro_batch_size * args.data_parallel_size
         opt_param_scheduler.step(increment=increment)
+        for _freeze_attr in _active_freeze_attr_names(args):
+            _apply_param_freeze_guards(optimizer, _freeze_attr)
         skipped_iter = 0
     else:
         skipped_iter = 1
