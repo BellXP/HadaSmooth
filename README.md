@@ -1,3 +1,5 @@
+> **HadaSmooth / Incoherent Feedback Release** — Built on official NVIDIA Megatron-LM `core_r0.17.0` (`v0.17.2`, commit `963bf3921`). See **[README_HADASMOOTH.md](README_HADASMOOTH.md)** for method overview, CLI flags, standalone PyTorch `RowAdam` + `HadaSmooth` reproduction, paper figure scripts, and tests.
+
 <div align="center">
 
 Megatron-LM and Megatron Core
