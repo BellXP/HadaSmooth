@@ -172,9 +172,17 @@ class SimpleMuon(torch.optim.Optimizer):
 
 
 class ToyTrunkAndHead(nn.Module):
-    """Minimal residual trunk (Muon) + RMSNorm + bias-free LM head for three-link demos."""
+    """Minimal residual trunk (Muon) + RMSNorm + LM head for three-link & tied-embedding demos."""
 
-    def __init__(self, d: int, vocab: int, use_hadasmooth: bool = False, detach_head: bool = False, freeze_gamma: bool = False):
+    def __init__(
+        self,
+        d: int,
+        vocab: int,
+        use_hadasmooth: bool = False,
+        detach_head: bool = False,
+        freeze_gamma: bool = False,
+        tied_dual_hadamard: bool = False,
+    ):
         super().__init__()
         self.embed = nn.Embedding(vocab, d)
         self.w1 = nn.Linear(d, d, bias=False)
@@ -184,6 +192,10 @@ class ToyTrunkAndHead(nn.Module):
             self.final_ln.weight.requires_grad_(False)
         self.lm_head = nn.Linear(d, vocab, bias=False)
         self.detach_head = detach_head
+        self.tied_dual_hadamard = tied_dual_hadamard
+        if tied_dual_hadamard:
+            self.lm_head.weight = self.embed.weight
+            use_hadasmooth = True
         if use_hadasmooth:
             self.register_buffer("H", get_hadamard_matrix(d, dtype=torch.float32), persistent=False)
         else:
@@ -192,10 +204,14 @@ class ToyTrunkAndHead(nn.Module):
         nn.init.normal_(self.embed.weight, std=0.02)
         nn.init.normal_(self.w1.weight, std=0.02)
         nn.init.normal_(self.w2.weight, std=0.02)
-        nn.init.normal_(self.lm_head.weight, std=0.02)
+        if not tied_dual_hadamard:
+            nn.init.normal_(self.lm_head.weight, std=0.02)
 
     def forward(self, x_ids: torch.Tensor):
         h = self.embed(x_ids)
+        if self.tied_dual_hadamard and self.H is not None:
+            # Symmetric Dual-Hadamard Tying: x0 = W[t] @ H, logits = (h @ H.T) @ W.T = h @ (W @ H).T
+            h = h @ self.H.to(dtype=h.dtype, device=h.device)
         h = h + self.w2(F.silu(self.w1(h)))
         h_res = self.final_ln(h)
         h_head = F.linear(h_res, self.H.to(dtype=h_res.dtype, device=h_res.device)) if self.H is not None else h_res

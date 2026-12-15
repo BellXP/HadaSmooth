@@ -86,7 +86,7 @@ weight_folded = (weight.float() @ H).to(weight.dtype)  # (h @ H.T) @ W.T == h @ 
 
 ---
 
-## 4. Standalone PyTorch Three-Link Reproduction (`RowAdam` + `HadaSmooth`)
+## 4. Standalone PyTorch Three-Link Reproduction (`RowAdam` + `HadaSmooth` + Tied Dual-Hadamard)
 
 To verify the three-link causal framework in a few seconds on a single GPU (or CPU) without setting up distributed training, run [`examples/hadasmooth/minimal_three_link_repro.py`](examples/hadasmooth/minimal_three_link_repro.py):
 
@@ -94,7 +94,25 @@ To verify the three-link causal framework in a few seconds on a single GPU (or C
 python3 examples/hadasmooth/minimal_three_link_repro.py --steps 400 --d 128 --vocab 1024
 ```
 
-This self-contained script also provides a reusable **`RowAdam`** PyTorch optimizer (strictly $O(d)$-equivariant row-pooled AdamW, verified to $< 10^{-10}$ in float64 unit tests), `detach_only_linear`, and `fold_hadasmooth_weight`.
+This self-contained script also provides a reusable **`RowAdam`** PyTorch optimizer (strictly $O(d)$-equivariant row-pooled AdamW, verified to $< 10^{-10}$ in float64 unit tests), `detach_only_linear`, `fold_hadasmooth_weight`, and `ToyTrunkAndHead(..., tied_dual_hadamard=True)` implementing Symmetric Dual-Hadamard Tying ($x_t^{(0)} = W_{t,:} H$, $\ell_t = (h_t H^\top) W^\top$, folding via $W_{\text{deploy}} \leftarrow W H$).
+
+---
+
+## 4b. Downstream `lm-evaluation-harness` & PTQ Evaluation
+
+[`examples/hadasmooth/eval_lm_harness.py`](examples/hadasmooth/eval_lm_harness.py) evaluates any pretrained causal LM checkpoint across zero-shot `lm-evaluation-harness` tasks (`lambada_openai`, `arc_challenge`, `hellaswag`, etc.) in `bf16` and end-to-end simulated PTQ modes (`res_int8_pertensor`, `lin_w8a8_pertensor`, `lin_w8a4_pertoken`, `lin_fp8_pertensor`, `lin_mxfp8_g32`), with exact offline weight folding (`--fold-hadamard`, plus `--tied-embeddings` for Symmetric Dual-Hadamard Tying):
+
+```bash
+# Verify Kronecker Hadamard folding (untied & tied) and PTQ hooks on CPU:
+python3 examples/hadasmooth/eval_lm_harness.py --self-test
+
+# Evaluate a folded HadaSmooth checkpoint on zero-shot tasks:
+python3 examples/hadasmooth/eval_lm_harness.py \
+  --model /path/to/checkpoint \
+  --fold-hadamard \
+  --tasks lambada_openai,arc_challenge,hellaswag \
+  --quant-modes bf16,res_int8_pertensor,lin_w8a8_pertensor,lin_w8a4_pertoken
+```
 
 ---
 
