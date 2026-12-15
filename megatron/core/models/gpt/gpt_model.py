@@ -1,7 +1,7 @@
 # Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 from collections import OrderedDict
-from typing import Dict, Literal, Optional
+from typing import Callable, Dict, Literal, Optional
 
 import torch
 from torch import Tensor
@@ -17,6 +17,12 @@ from megatron.core.models.common.embeddings.rotary_pos_embedding import (
     RotaryEmbedding,
 )
 from megatron.core.models.common.language_module.language_module import LanguageModule
+from megatron.core.models.common.language_module.lm_head_grad_monitor import (
+    LMHeadGradMonitorHelper,
+    head_basis_dense,
+    record_lm_head_grad_monitor,
+    residual_directions,
+)
 from megatron.core.packed_seq_params import PackedSeqParams
 from megatron.core.pipeline_parallel.fine_grained_activation_offload import (
     FineGrainedActivationOffloadingInterface as off_interface,
@@ -258,7 +264,7 @@ class GPTModel(LanguageModule):
                     if config.use_mup and not self.share_embeddings_and_output_weights
                     else config.init_method
                 ),
-                bias=False,
+                bias=getattr(config, 'lm_head_vocab_bias', False),
                 skip_bias_add=False,
                 gather_output=not self.parallel_output,
                 skip_weight_param_allocation=self.pre_process
@@ -658,7 +664,7 @@ class GPTModel(LanguageModule):
                     hidden_states=hidden_states,
                     labels=labels,
                     loss_mask=loss_mask,
-                    output_layer=self.output_layer,
+                    output_layer=self._head_call(self.output_layer),
                     output_weight=output_weight,
                     head_input_transform=self.lm_head_hadamard,
                     runtime_gather_output=runtime_gather_output,
@@ -693,7 +699,7 @@ class GPTModel(LanguageModule):
         if self.lm_head_hadamard is not None:
             hidden_states = self.lm_head_hadamard(hidden_states)
 
-        logits, _ = self.output_layer(
+        logits, _ = self._head_call(self.output_layer)(
             hidden_states, weight=output_weight, runtime_gather_output=runtime_gather_output
         )
 
@@ -726,6 +732,35 @@ class GPTModel(LanguageModule):
             return logits.transpose(0, 1).contiguous()
 
         loss = self.compute_language_model_loss(labels, logits)
+        if (
+            self.training
+            and getattr(self.config, 'lm_head_grad_monitor', False)
+            and LMHeadGradMonitorHelper.is_active()
+        ):
+            LMHeadGradMonitorHelper.note_microbatch()
+            counts = (
+                LMHeadGradMonitorHelper.load_counts(
+                    self.config.lm_head_grad_monitor_counts,
+                    self.config.lm_head_grad_monitor_counts_sha1,
+                    self.vocab_size,
+                )
+                if self.config.lm_head_grad_monitor_counts
+                else None
+            )
+            record_lm_head_grad_monitor(
+                logits,
+                labels,
+                loss_mask,
+                hidden_states,
+                output_weight if output_weight is not None else self.output_layer.weight,
+                tp_group=self.pg_collection.tp,
+                full_vocab_size=self.vocab_size,
+                sequence_parallel=self.output_layer.sequence_parallel,
+                dp_cp_group=self.pg_collection.dp_cp,
+                counts=counts,
+                dense_H=head_basis_dense(self.lm_head_hadamard, logits.device),
+                V_x=residual_directions(hidden_states.shape[-1], logits.device),
+            )
 
         return loss
 
@@ -775,6 +810,57 @@ class GPTModel(LanguageModule):
         logits = self._scale_logits(logits)
 
         return mtp_hidden, logits
+
+    def _head_call(self, output_layer: tensor_parallel.ColumnParallelLinear) -> Callable:
+        """Wrap output_layer for Link-1 cut arms (``lm_head_hidden_detach`` or
+        ``lm_head_intercept_decoupled`` / IDH).
+
+        During training, calls ``output_layer(h - sg(mu_hat))`` and adds back
+        ``sg(mu_hat) @ W.detach().T`` so forward logits match stock up to rounding while
+        ``dL/dW_j = sum_t r_{t,j} (h_t - mu_hat)`` (Term B only) and ``dL/dh`` is unchanged.
+        Under eval/inference or when both flags are off, returns ``output_layer`` untouched."""
+        if not (
+            self.training
+            and (
+                getattr(self.config, 'lm_head_intercept_decoupled', False)
+                or getattr(self.config, 'lm_head_hidden_detach', False)
+            )
+        ):
+            return output_layer
+
+        def _decoupled(hidden_states, weight=None, runtime_gather_output=False):
+            d = hidden_states.shape[-1]
+            h_flat = hidden_states.reshape(-1, d)
+            n_local = h_flat.shape[0]
+            # Compute micro-batch mean in fp32 to avoid bf16 summation drift.
+            mu_fp32 = h_flat.float().mean(0)
+            tp_group = getattr(self.pg_collection, 'tp', None)
+            tp_size = (
+                torch.distributed.get_world_size(group=tp_group)
+                if tp_group is not None
+                and torch.distributed.is_available()
+                and torch.distributed.is_initialized()
+                else 1
+            )
+            if output_layer.sequence_parallel and tp_size > 1:
+                total = mu_fp32 * float(n_local)
+                torch.distributed.all_reduce(total, group=tp_group)
+                mu_fp32 = total / float(n_local * tp_size)
+            mu = mu_fp32.detach().to(hidden_states.dtype)
+            logits, out_bias = output_layer(
+                hidden_states - mu, weight=weight, runtime_gather_output=runtime_gather_output
+            )
+            w = (weight if weight is not None else output_layer.weight).detach()
+            shift = torch.nn.functional.linear(mu_fp32.detach().to(w.dtype), w)
+            gathered = bool(getattr(output_layer, 'gather_output', False)) or bool(runtime_gather_output)
+            if gathered and tp_size > 1 and shift.shape[-1] != logits.shape[-1]:
+                parts = [torch.empty_like(shift) for _ in range(tp_size)]
+                torch.distributed.all_gather(parts, shift.contiguous(), group=tp_group)
+                shift = torch.cat(parts, dim=-1)
+            logits = logits + shift.to(logits.dtype)
+            return logits, out_bias
+
+        return _decoupled
 
     def build_schedule_plan(
         self,

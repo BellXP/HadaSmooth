@@ -172,6 +172,14 @@ def check_checkpoint_args(checkpoint_args):
         _compare('tensor_model_parallel_size')
         _compare('pipeline_model_parallel_size')
 
+    # Symmetric checks for Link-1 gradient-routing flags (IDH / detach-only).
+    for _sym_flag in ('lm_head_intercept_decoupled', 'lm_head_hidden_detach'):
+        _c_val = bool(getattr(checkpoint_args, _sym_flag, False) or False)
+        _a_val = bool(getattr(args, _sym_flag, False) or False)
+        assert _c_val == _a_val, (
+            f'{_sym_flag} value from checkpoint ({_c_val}) is not equal to the input argument value ({_a_val}).'
+        )
+
     # Hadamard basis guard (asymmetric): checkpoints trained with a Hadamard rotation
     # store downstream weights in the rotated basis and must not be loaded without the flag.
     for _had_flag in ('hadamard_embedding', 'hadamard_lm_head'):
@@ -1471,6 +1479,13 @@ def load_args_from_checkpoint(
     checkpoint_version = state_dict.get('checkpoint_version', 0)
     args.iteration = state_dict['iteration']
 
+    for _sym_flag in ('lm_head_intercept_decoupled', 'lm_head_hidden_detach'):
+        _c_val = bool(getattr(checkpoint_args, _sym_flag, False) or False)
+        _a_val = bool(getattr(args, _sym_flag, False) or False)
+        assert _c_val == _a_val, (
+            f'{_sym_flag} value from checkpoint ({_c_val}) is not equal to the input argument value ({_a_val}).'
+        )
+
     # One-off conversion for foundation models
     if hasattr(checkpoint_args, 'disable_bias_linear'):
         setattr(
@@ -1525,6 +1540,7 @@ def load_args_from_checkpoint(
     _set_arg('squared_relu', force=True)
     _set_arg('swiglu', force=True)
     _set_arg('untie_embeddings_and_output_weights', force=True)
+    _set_arg('lm_head_vocab_bias', force=True)
     _set_arg('apply_layernorm_1p', force=True)
     _set_arg('normalization', force=True)
     _set_arg('apply_query_key_layer_scaling', force=True)

@@ -1622,6 +1622,57 @@ def validate_args(args, defaults={}):
             "Use --tokenizer-hf-no-include-special-tokens if you want to disable `include_special_tokens`."
         )
 
+    # Frozen LM-head / Link-1 cut argument validation.
+    _freeze_lmh = getattr(args, 'freeze_lm_head', 'none') or 'none'
+    assert _freeze_lmh in ('none', 'init', 'random'), (
+        f'--freeze-lm-head must be none|init|random, got {_freeze_lmh!r}'
+    )
+    _init_ckpt = getattr(args, 'lm_head_init_checkpoint', None)
+    if _freeze_lmh == 'init':
+        assert _init_ckpt is not None and os.path.isdir(_init_ckpt), (
+            f'--freeze-lm-head init requires --lm-head-init-checkpoint to be an existing directory, got {_init_ckpt!r}'
+        )
+    else:
+        assert _init_ckpt is None, (
+            '--lm-head-init-checkpoint is only valid with --freeze-lm-head init.'
+        )
+    if _freeze_lmh != 'none':
+        assert not getattr(args, 'freeze_final_layernorm', False), (
+            '--freeze-lm-head already freezes decoder.final_layernorm.weight; '
+            'do not combine with --freeze-final-layernorm.'
+        )
+        assert getattr(args, 'untie_embeddings_and_output_weights', False), (
+            '--freeze-lm-head requires --untie-embeddings-and-output-weights.'
+        )
+    if getattr(args, 'lm_head_intercept_decoupled', False):
+        assert getattr(args, 'lm_head_vocab_bias', False), (
+            '--lm-head-intercept-decoupled requires --lm-head-vocab-bias.'
+        )
+        assert getattr(args, 'untie_embeddings_and_output_weights', False), (
+            '--lm-head-intercept-decoupled requires --untie-embeddings-and-output-weights.'
+        )
+        assert _freeze_lmh == 'none', (
+            '--lm-head-intercept-decoupled cannot be combined with --freeze-lm-head.'
+        )
+    if getattr(args, 'lm_head_hidden_detach', False):
+        assert not getattr(args, 'lm_head_vocab_bias', False), (
+            '--lm-head-hidden-detach cannot be combined with --lm-head-vocab-bias '
+            '(detach + bias is --lm-head-intercept-decoupled).'
+        )
+        assert not getattr(args, 'lm_head_intercept_decoupled', False), (
+            '--lm-head-hidden-detach cannot be combined with --lm-head-intercept-decoupled.'
+        )
+        assert getattr(args, 'untie_embeddings_and_output_weights', False), (
+            '--lm-head-hidden-detach requires --untie-embeddings-and-output-weights.'
+        )
+        assert _freeze_lmh == 'none', (
+            '--lm-head-hidden-detach cannot be combined with --freeze-lm-head.'
+        )
+    if getattr(args, 'lm_head_vocab_bias', False):
+        _nwd = getattr(args, 'no_weight_decay_param_name_patterns', None)
+        if _nwd is not None and '*output_layer.bias' not in _nwd:
+            args.no_weight_decay_param_name_patterns = list(_nwd) + ['*output_layer.bias']
+
     # Print arguments.
     _print_args("arguments", args)
 
@@ -2032,6 +2083,14 @@ def _add_network_size_args(parser):
                        help='Freeze decoder.final_layernorm.weight (gamma == 1 from scratch or '
                        'checkpoint value on resume): max_lr=min_lr=0, wd_mult=0, plus '
                        'snapshot/forward-hook restoration under overlap_param_gather.')
+    group.add_argument('--freeze-lm-head', type=str, default='none',
+                       choices=['none', 'init', 'random'],
+                       help='Freeze output_layer.weight and decoder.final_layernorm.weight '
+                       '(requires_grad=False, excluded from optimizer/DDP). '
+                       'random: W ~ N(0, 1/d), gamma=1 (F2 control); '
+                       'init: bitwise load from --lm-head-init-checkpoint (F1 probe).')
+    group.add_argument('--lm-head-init-checkpoint', type=str, default=None,
+                       help='Torch-dist iteration directory used by --freeze-lm-head init.')
     group.add_argument('--group-query-attention', action='store_true',
                           help='Use group-query attention.')
     group.add_argument('--window-size', type=tuple_type, default=None,

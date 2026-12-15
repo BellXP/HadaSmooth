@@ -1039,6 +1039,40 @@ class TransformerConfig(ModelParallelConfig):
     FWHT butterflies + tiny Paley GEMMs), or fast_triton (fused Triton kernel for plans
     with one dense atom and one power-of-two Sylvester atom, e.g. 1280 = 20 x 64)."""
 
+    lm_head_vocab_bias: bool = False
+    """Add a trainable per-vocabulary bias vector to the LM head (ColumnParallelLinear)."""
+
+    lm_head_intercept_decoupled: bool = False
+    """Intercept-Decoupled Head (IDH, training only): calls output_layer on h - sg(mu_hat)
+    and adds back sg(mu_hat) @ W.detach().T with an explicit vocab bias (--lm-head-vocab-bias)."""
+
+    lm_head_hidden_detach: bool = False
+    """Detach-only Link-1 cut (training only): calls output_layer on h - sg(mu_hat) and adds
+    back sg(mu_hat) @ W.detach().T without a vocab bias (removes Term A from dL/dW)."""
+
+    lm_head_grad_monitor: bool = False
+    """Read-only online LM-head gradient decomposition monitor (Term A/B, head->trunk push,
+    and head-basis vs residual-basis L1 concentration share)."""
+
+    lm_head_grad_monitor_interval: int = 50
+    """Sampling interval (in training iterations) for --lm-head-grad-monitor."""
+
+    lm_head_grad_monitor_counts: Optional[str] = None
+    """Optional path to int64[vocab] .counts.npy corpus-frequency file for g0..g4 grouping."""
+
+    lm_head_grad_monitor_counts_sha1: Optional[str] = None
+    """Optional SHA-1 pin for --lm-head-grad-monitor-counts; verified on load if set."""
+
+    lm_head_grad_monitor_microbatches: int = 0
+    """Cap on monitored micro-batches per sampled step (0 = monitor all micro-batches)."""
+
+    activation_stats_monitor: bool = False
+    """Read-only per-layer residual-stream channel-concentration monitor (top-1/top-5 share,
+    mean-vector energy fraction, max|x|, and token-norm stats)."""
+
+    activation_stats_interval: int = 100
+    """Sampling interval (in training iterations) for --activation-stats-monitor."""
+
     def __post_init__(self):
         """Python dataclass method that is used to modify attributes after initialization.
         See https://docs.python.org/3/library/dataclasses.html#post-init-processing for more
@@ -2285,6 +2319,24 @@ class TransformerConfig(ModelParallelConfig):
             if self.hadamard_transform_impl == 'fast_triton':
                 from megatron.core.transformer.hadamard_triton import split_plan_fast_triton
                 split_plan_fast_triton(hadamard_transform_plan(self.hidden_size))
+
+        if self.lm_head_hidden_detach:
+            if self.lm_head_intercept_decoupled:
+                raise ValueError(
+                    'lm_head_hidden_detach cannot be combined with lm_head_intercept_decoupled.'
+                )
+            if self.lm_head_vocab_bias:
+                raise ValueError(
+                    'lm_head_hidden_detach cannot be combined with lm_head_vocab_bias '
+                    '(detach + bias is --lm-head-intercept-decoupled).'
+                )
+        if self.lm_head_intercept_decoupled and not self.lm_head_vocab_bias:
+            raise ValueError(
+                'lm_head_intercept_decoupled requires lm_head_vocab_bias (--lm-head-vocab-bias).'
+            )
+        assert self.lm_head_grad_monitor_interval >= 1, 'lm_head_grad_monitor_interval must be >= 1'
+        assert self.lm_head_grad_monitor_microbatches >= 0, 'lm_head_grad_monitor_microbatches must be >= 0'
+        assert self.activation_stats_interval >= 1, 'activation_stats_interval must be >= 1'
 
 
 @dataclass

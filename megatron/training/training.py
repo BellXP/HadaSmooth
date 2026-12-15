@@ -37,6 +37,7 @@ import dataclasses
 from datetime import datetime, timedelta
 import functools
 import gc
+import hashlib
 import inspect
 import logging
 import math
@@ -189,6 +190,14 @@ from megatron.core.transformer.moe import upcycling_utils
 from megatron.core.transformer.moe.moe_utils import track_moe_metrics, clear_aux_losses_tracker
 from megatron.core.transformer.experimental_attention_variant.dsa import DSAIndexerLossLoggingHelper
 from megatron.core.transformer.multi_token_prediction import MTPLossLoggingHelper
+from megatron.core.models.common.language_module.lm_head_grad_monitor import (
+    LMHeadGradMonitorHelper,
+)
+from megatron.core.transformer.activation_monitor import (
+    set_activation_stats_sampling,
+    should_sample_activation_stats,
+    track_activation_stats,
+)
 from megatron.core.parallel_state import (
     destroy_global_memory_buffer,
     destroy_model_parallel,
@@ -1420,6 +1429,9 @@ def get_model(model_provider_func, model_type=ModelType.encoder_or_decoder, wrap
     # After TE2.x: Below function is an empty function and does nothing.
     correct_amax_history_if_needed(model)
 
+    if getattr(args, 'freeze_lm_head', 'none') != 'none':
+        _setup_frozen_lm_head(model, args)
+
     if wrap_with_ddp:
         if args.use_torch_fsdp2:
             assert HAVE_FSDP2, "Torch FSDP2 requires torch>=2.4.0"
@@ -1920,7 +1932,172 @@ def _active_freeze_attr_names(args) -> list:
     names = []
     if getattr(args, "freeze_final_layernorm", False):
         names.append("freeze_final_layernorm")
+    if getattr(args, "freeze_lm_head", "none") != "none":
+        names.append("freeze_lm_head")
     return names
+
+_LM_HEAD_ATTR = "freeze_lm_head"
+_LM_HEAD_INIT_CHECKPOINT_KEYS = (
+    "output_layer.weight",
+    "decoder.final_layernorm.weight",
+)
+_FROZEN_LM_HEAD_INIT_SHA256: dict = {}
+
+
+def _is_lm_head_param_name(name: str) -> bool:
+    return name == "output_layer.weight"
+
+
+def _iter_lm_head_frozen_params(model):
+    heads, lns = [], []
+    for unwrapped in _iter_unwrapped_chunks(model):
+        for name, param in unwrapped.named_parameters():
+            if _is_lm_head_param_name(name):
+                heads.append((name, param))
+            elif _is_final_layernorm_param_name(name):
+                lns.append((name, param))
+    return heads + lns
+
+
+def _tag_lm_head_params(model) -> int:
+    n = 0
+    for _, param in _iter_lm_head_frozen_params(model):
+        setattr(param, _LM_HEAD_ATTR, True)
+        param.requires_grad_(False)
+        n += 1
+    return n
+
+
+def _param_sha256(param) -> str:
+    t = param.detach().to(device="cpu").contiguous()
+    if t.numel() == 0:
+        return hashlib.sha256(b"").hexdigest()
+    return hashlib.sha256(t.reshape(-1).view(torch.uint8).numpy().tobytes()).hexdigest()
+
+
+def _lm_head_frozen_param_sha256(model) -> dict:
+    return {name: _param_sha256(param) for name, param in _iter_lm_head_frozen_params(model)}
+
+
+@torch.no_grad()
+def _init_frozen_lm_head(model, args) -> dict:
+    """Initialize frozen LM head & final_layernorm.weight without disturbing global RNG."""
+    params = _iter_lm_head_frozen_params(model)
+    mode = getattr(args, "freeze_lm_head", "none")
+
+    if mode == "random":
+        seed = int(getattr(args, "seed", 1234))
+        try:
+            tp_rank = mpu.get_tensor_model_parallel_rank()
+        except Exception:
+            tp_rank = 0
+        gen = torch.Generator(device="cpu")
+        gen.manual_seed(seed + 7919 * int(tp_rank) if tp_rank else seed)
+        for name, param in params:
+            if _is_lm_head_param_name(name):
+                hidden = param.shape[1]
+                w = torch.empty(
+                    param.shape[0], hidden, dtype=torch.float32, device="cpu"
+                ).normal_(0.0, std=(1.0 / hidden) ** 0.5, generator=gen)
+                param.data.copy_(w.to(device=param.device, dtype=param.dtype))
+            else:
+                param.data.fill_(1.0)
+
+    elif mode == "init":
+        ckpt_dir = getattr(args, "lm_head_init_checkpoint", None)
+        assert ckpt_dir and os.path.isdir(ckpt_dir), (
+            f"--freeze-lm-head init requires an existing directory, got: {ckpt_dir}"
+        )
+        from megatron.core import dist_checkpointing
+        from megatron.core.dist_checkpointing.serialization import (
+            StrictHandling,
+            TorchDistLoadShardedStrategy,
+        )
+
+        # Build one combined sharded request across all local chunks so every rank
+        # invokes dist_checkpointing.load() exactly once (collective-safe for PP>1 / VPP>1).
+        chunks = list(_iter_unwrapped_chunks(model))
+        load_req = {}
+        targets = []
+        for unwrapped in chunks:
+            sharded_state_dict = unwrapped.sharded_state_dict()
+            keys = [k for k in _LM_HEAD_INIT_CHECKPOINT_KEYS if k in sharded_state_dict]
+            if getattr(unwrapped, 'post_process', True):
+                assert keys, (
+                    f"freeze_lm_head=init: none of {_LM_HEAD_INIT_CHECKPOINT_KEYS} found in post_process chunk"
+                )
+            name_to_param = dict(unwrapped.named_parameters())
+            for key in keys:
+                load_req[key] = sharded_state_dict[key]
+                targets.append((key, name_to_param[key]))
+        loaded = dist_checkpointing.load(
+            load_req,
+            ckpt_dir,
+            sharded_strategy=TorchDistLoadShardedStrategy(cache_metadata=False),
+            strict=StrictHandling.ASSUME_OK_UNEXPECTED,
+            verify_integrity=False,
+        )
+        for key, param in targets:
+            src = loaded[key]
+            assert isinstance(src, torch.Tensor), (
+                f"freeze_lm_head=init: {key} loaded as {type(src).__name__}, expected Tensor"
+            )
+            if tuple(src.shape) != tuple(param.shape) or src.dtype != param.dtype:
+                raise RuntimeError(
+                    f"freeze_lm_head=init: {key} mismatch from {ckpt_dir}: "
+                    f"ckpt shape={tuple(src.shape)} dtype={src.dtype}, "
+                    f"model shape={tuple(param.shape)} dtype={param.dtype}"
+                )
+            param.data.copy_(src.to(device=param.device))
+    else:
+        raise ValueError(f"unknown --freeze-lm-head mode: {mode}")
+
+    sha = _lm_head_frozen_param_sha256(model)
+    _FROZEN_LM_HEAD_INIT_SHA256.clear()
+    _FROZEN_LM_HEAD_INIT_SHA256.update(sha)
+    return sha
+
+
+def _setup_frozen_lm_head(model, args) -> dict:
+    """Tag and initialize frozen LM-head params before DDP wrapping & optimizer creation."""
+    if getattr(args, "freeze_lm_head", "none") == "none":
+        return {}
+    _tag_lm_head_params(model)
+    return _init_frozen_lm_head(model, args)
+
+
+def _assert_frozen_lm_head_unchanged(model, load_path) -> None:
+    current = _lm_head_frozen_param_sha256(model)
+    for name, sha in _FROZEN_LM_HEAD_INIT_SHA256.items():
+        if current.get(name) != sha:
+            raise RuntimeError(
+                f"--freeze-lm-head: param {name} after loading {load_path} differs from its "
+                f"frozen init value (sha256 {current.get(name)} != {sha})."
+            )
+
+
+def _snapshot_lm_head_params_on_device(model) -> int:
+    snaps = []
+    for _, param in _iter_lm_head_frozen_params(model):
+        snaps.append((param, param.detach().clone()))
+    _FROZEN_PARAM_SNAPSHOTS[_LM_HEAD_ATTR] = snaps
+    return len(snaps)
+
+
+def _finalize_frozen_lm_head(model, optimizer, args, load_path) -> None:
+    n_tagged = _tag_lm_head_params(model)
+    if args.iteration > 0:
+        _assert_frozen_lm_head_unchanged(model, load_path)
+    n_snap = _snapshot_lm_head_params_on_device(model)
+    n_forced = _apply_param_freeze_guards(optimizer, _LM_HEAD_ATTR)
+    n_main = _copy_frozen_param_to_main_shards(optimizer, _LM_HEAD_ATTR)
+    n_forced_g = _reduce_freeze_count(n_forced)
+    n_main_g = _reduce_freeze_count(n_main)
+    print_rank_0(
+        f"> --freeze-lm-head {getattr(args, 'freeze_lm_head', 'none')}: tagged={n_tagged}, "
+        f"snapshot={n_snap}, lr0_group_shards_dp_sum={n_forced_g}, "
+        f"main_shards_synced_dp_sum={n_main_g}, forward_hooks=0, excluded_from_optimizer=True"
+    )
 
 
 def _finalize_frozen_final_layernorm(model, optimizer) -> None:
@@ -1991,6 +2168,12 @@ def setup_model_and_optimizer(
     wrap_with_ddp = not skip_optimizer
     model = get_model(model_provider_func, model_type, wrap_with_ddp=wrap_with_ddp)
     unwrapped_model = unwrap_model(model)
+    if getattr(args, 'freeze_lm_head', 'none') != 'none':
+        n_freeze_lmh = _tag_lm_head_params(model)
+        print_rank_0(
+            f'> --freeze-lm-head {args.freeze_lm_head}: tagged {n_freeze_lmh} params '
+            f'(output_layer.weight / decoder.final_layernorm.weight; excluded from optimizer)'
+        )
     if getattr(args, 'freeze_final_layernorm', False):
         n_freeze_fln = _tag_final_layernorm_params(model)
         print_rank_0(
@@ -2116,11 +2299,15 @@ def setup_model_and_optimizer(
         )
         if getattr(args, 'freeze_final_layernorm', False):
             _finalize_frozen_final_layernorm(model, optimizer)
+        if getattr(args, 'freeze_lm_head', 'none') != 'none':
+            _finalize_frozen_lm_head(model, optimizer, args, args.load)
     else:
         args.iteration = 0
         args.num_floating_point_operations_so_far = 0
         if getattr(args, 'freeze_final_layernorm', False):
             _finalize_frozen_final_layernorm(model, optimizer)
+        if getattr(args, 'freeze_lm_head', 'none') != 'none':
+            _finalize_frozen_lm_head(model, optimizer, args, None)
 
     # get model without FP16 and/or DDP wrappers
     if (
@@ -2171,6 +2358,20 @@ def train_step(forward_step_func, data_iterator, model, optimizer, opt_param_sch
     """Single training step."""
     args = get_args()
     timers = get_timers()
+
+    if getattr(config, 'lm_head_grad_monitor', False):
+        LMHeadGradMonitorHelper.set_step(
+            iteration,
+            config.lm_head_grad_monitor_interval,
+            config.lm_head_grad_monitor_microbatches,
+        )
+    if getattr(config, 'activation_stats_monitor', False):
+        set_activation_stats_sampling(
+            iteration is not None
+            and should_sample_activation_stats(iteration, config.activation_stats_interval)
+        )
+    else:
+        set_activation_stats_sampling(False)
 
     rerun_state_machine = get_rerun_state_machine()
     save_dgrads_in_this_iteration = (args.save_dgrads_interval is not None and
@@ -2566,6 +2767,15 @@ def training_log(
         MTPLossLoggingHelper.track_mtp_metrics(
             mtp_loss_scale, iteration, writer, wandb_writer, total_loss_dict
         )
+
+    if getattr(args, 'lm_head_grad_monitor', False):
+        _gm_taken = LMHeadGradMonitorHelper.num_taken()
+        if _gm_taken > 0:
+            LMHeadGradMonitorHelper.track_metrics(
+                1 / _gm_taken, iteration, writer, wandb_writer, total_loss_dict
+            )
+    if getattr(args, 'activation_stats_monitor', False):
+        track_activation_stats(iteration, writer, wandb_writer, total_loss_dict)
 
     # Track sparse attention indexer loss.
     if args.dsa_indexer_loss_coeff is not None and args.dsa_indexer_loss_coeff > 0:

@@ -706,6 +706,19 @@ class TransformerLayer(GraphableMegatronModule, BaseTransformerLayer):
             kwargs.get("inference_context", None),
             padding_mask=kwargs.get("padding_mask", None),
         )
+        if self.training and getattr(self.config, 'activation_stats_monitor', False):
+            from megatron.core.transformer.activation_monitor import (
+                is_activation_stats_sampling,
+                save_layer_output_channel_stats,
+            )
+            if is_activation_stats_sampling():
+                save_layer_output_channel_stats(
+                    self.layer_number,
+                    output,
+                    sequence_parallel=bool(self.config.sequence_parallel),
+                    tp_group=getattr(self.pg_collection, 'tp', None),
+                    dp_cp_group=getattr(self.pg_collection, 'dp_cp', None),
+                )
         return output, context
 
     def _forward_pre_mlp_layernorm(self, hidden_states: Tensor):

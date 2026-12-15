@@ -350,7 +350,14 @@ class LinearWithFrozenWeight(torch.autograd.Function):
     def backward(ctx, grad_output):
         """Backward with frozen weight."""
         (weight,) = ctx.saved_tensors
-        grad_input = grad_output.matmul(weight)
+        # Fold 3-D [s, b, V] grad_output to 2-D so matmul dispatches to one GEMM
+        # rather than a slow batched GEMV across s single-row products.
+        go_shape = grad_output.shape
+        grad_input = (
+            grad_output.reshape(-1, go_shape[-1])
+            .matmul(weight)
+            .reshape(go_shape[:-1] + (weight.shape[1],))
+        )
 
         if ctx.allreduce_dgrad:
             # All-reduce. Note: here async and sync are effectively the same.
