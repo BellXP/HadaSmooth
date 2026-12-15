@@ -50,7 +50,11 @@ except Exception:
 # ---------------------------------------------------------------------------
 
 def _build_paley_hadamard(m: int) -> torch.Tensor:
-    """Build unnormalized Paley-type-I Hadamard matrix of order m = p + 1 (p prime, p % 4 == 3)."""
+    """Build unnormalized Paley-type-I Hadamard matrix of order m = p + 1 (p prime, p % 4 == 3).
+
+    Matches ``megatron.core.transformer.hadamard._paley_type1`` exactly:
+    ``H[0, :] = +1``, ``H[1:, 0] = -1``, ``H[1:, 1:] = I + Q``.
+    """
     p = m - 1
     if p < 3 or p % 4 != 3:
         raise ValueError(f"Unsupported Paley-I order {m}")
@@ -64,14 +68,13 @@ def _build_paley_hadamard(m: int) -> torch.Tensor:
             if i != j:
                 Q[i, j] = 1.0 if ((i - j) % p) in qr else -1.0
     H = torch.ones((m, m), dtype=torch.float64)
-    H[1:, 1:] = Q - torch.eye(p, dtype=torch.float64)
+    H[1:, 0] = -1.0
+    H[1:, 1:] = torch.eye(p, dtype=torch.float64) + Q
     return H
 
 
-def get_kronecker_hadamard(d: int, dtype: torch.dtype = torch.float32, device=None) -> torch.Tensor:
-    """Return exact normalized Hadamard matrix H_d = H_m (x) H_{2^k} (H @ H.T = I)."""
-    if build_hadamard_matrix is not None:
-        return build_hadamard_matrix(d, dtype=dtype).to(device=device)
+def _build_kronecker_hadamard_fallback(d: int, dtype: torch.dtype = torch.float32, device=None) -> torch.Tensor:
+    """Standalone Paley-I x Sylvester Kronecker Hadamard matching Megatron's exact sign convention."""
     k = 0
     m = d
     while m % 2 == 0:
@@ -83,7 +86,6 @@ def get_kronecker_hadamard(d: int, dtype: torch.dtype = torch.float32, device=No
         for _ in range(k):
             h = torch.kron(h, h2)
     else:
-        # Factor out smallest multiple-of-4 Paley atom m_atom = m * 4
         if k < 2:
             raise ValueError(f"Dimension {d} does not admit a Paley-I x Sylvester factorization.")
         m_atom = m * 4
@@ -93,6 +95,13 @@ def get_kronecker_hadamard(d: int, dtype: torch.dtype = torch.float32, device=No
         for _ in range(k_pow):
             h = torch.kron(h, h2)
     return (h / math.sqrt(d)).to(device=device, dtype=dtype)
+
+
+def get_kronecker_hadamard(d: int, dtype: torch.dtype = torch.float32, device=None) -> torch.Tensor:
+    """Return exact normalized Hadamard matrix H_d = H_m (x) H_{2^k} (H @ H.T = I)."""
+    if build_hadamard_matrix is not None:
+        return build_hadamard_matrix(d, dtype=dtype).to(device=device)
+    return _build_kronecker_hadamard_fallback(d, dtype=dtype, device=device)
 
 
 @torch.no_grad()
@@ -230,6 +239,7 @@ def ptq_hooks(model: nn.Module, mode: str, layer_modules: Optional[Sequence[nn.M
                 return _pre
 
             for name, mod in model.named_modules():
+                # Quantize all trunk linear layers (keep token embeddings and LM head in bf16 by default)
                 if isinstance(mod, nn.Linear) and "lm_head" not in name and "embed" not in name:
                     if lin_w_bits is not None:
                         saved_weights.append((mod, mod.weight.data.clone()))
@@ -345,8 +355,9 @@ def run_lm_eval(
                 max_t = 0
                 for _, (_, ctx_enc, cont_enc) in chunk:
                     seq = (ctx_enc + cont_enc)[-(self._max_len + 1) :][:-1]
+                    c_len = min(len(cont_enc), len(seq))
                     inps.append(seq)
-                    cont_spans.append((len(seq) - len(cont_enc), cont_enc))
+                    cont_spans.append((len(seq) - c_len, cont_enc[-c_len:]))
                     max_t = max(max_t, len(seq))
                 pad_id = self.eot_token_id
                 batch = torch.full((len(chunk), max_t), pad_id, dtype=torch.long, device=self.device)
@@ -386,13 +397,17 @@ def run_lm_eval(
 
 def run_self_test() -> None:
     torch.manual_seed(0)
-    # 1. Verify Kronecker Hadamard orthogonality & flat magnitude across composite widths
+    # 1. Verify Kronecker Hadamard orthogonality, flatness, and exact parity with Megatron
     for d in (64, 768, 1280):
         H = get_kronecker_hadamard(d, dtype=torch.float64)
-        eye_err = float((H @ H.T - torch.eye(d, dtype=torch.float64)).abs().max())
-        flat_err = float((H.abs() - (1.0 / math.sqrt(d))).abs().max())
-        assert eye_err < 1e-6, f"Orthogonality failed at d={d}: {eye_err}"
-        assert flat_err < 1e-6, f"Flatness failed at d={d}: {flat_err}"
+        H_fb = _build_kronecker_hadamard_fallback(d, dtype=torch.float64)
+        eye_err = float((H_fb @ H_fb.T - torch.eye(d, dtype=torch.float64)).abs().max())
+        flat_err = float((H_fb.abs() - (1.0 / math.sqrt(d))).abs().max())
+        assert eye_err < 1e-12, f"Fallback orthogonality failed at d={d}: {eye_err}"
+        assert flat_err < 1e-14, f"Fallback flatness failed at d={d}: {flat_err}"
+        if build_hadamard_matrix is not None:
+            parity_err = float((H - H_fb).abs().max())
+            assert parity_err < 1e-6, f"Fallback vs Megatron sign/entry mismatch at d={d}: {parity_err}"
 
     # 2. Verify exact untied & Symmetric Dual-Hadamard tied folding
     d, v = 768, 1024
