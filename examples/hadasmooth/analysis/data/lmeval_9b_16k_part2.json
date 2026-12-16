@@ -1,0 +1,412 @@
+{
+  "meta": {
+    "generated": "2026-12-15 14:56:49",
+    "tasks": [
+      "lambada_openai",
+      "arc_challenge",
+      "hellaswag"
+    ],
+    "num_fewshot": 0,
+    "limit": null,
+    "quant_modes": [
+      "bf16",
+      "res_int8_pertensor",
+      "lin_w8a8_pertensor",
+      "lin_w8a4_pertoken"
+    ],
+    "tokenizer": "DeepSeek-V3",
+    "total_elapsed_s": 2891.2
+  },
+  "arms": {
+    "freeze_16k": {
+      "bf16": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 4.468704898494089,
+            "perplexity_stderr,none": 0.09935988799192118,
+            "acc,none": 0.672811954201436,
+            "acc_stderr,none": 0.0065366861939748725
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.4180887372013652,
+            "acc_stderr,none": 0.014413988396996116,
+            "acc_norm,none": 0.4445392491467577,
+            "acc_norm_stderr,none": 0.014521226405627025
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.4998008364867556,
+            "acc_stderr,none": 0.00498978101559545,
+            "acc_norm,none": 0.6677952599083847,
+            "acc_norm_stderr,none": 0.004700413824942687
+          }
+        },
+        "elapsed_s": 179.6
+      },
+      "res_int8_pertensor": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 6.46932029069308,
+            "perplexity_stderr,none": 0.15789523861263127,
+            "acc,none": 0.597516010091209,
+            "acc_stderr,none": 0.006832209121377928
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.39590443686006827,
+            "acc_stderr,none": 0.01429122839353657,
+            "acc_norm,none": 0.4206484641638225,
+            "acc_norm_stderr,none": 0.014426211252508337
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.4794861581358295,
+            "acc_stderr,none": 0.004985580065946382,
+            "acc_norm,none": 0.6435968930491934,
+            "acc_norm_stderr,none": 0.004779574402771461
+          }
+        },
+        "elapsed_s": 155.2
+      },
+      "lin_w8a8_pertensor": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 13.677138850626376,
+            "perplexity_stderr,none": 0.452791061861368,
+            "acc,none": 0.4473122452940035,
+            "acc_stderr,none": 0.006927194593957534
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.3848122866894198,
+            "acc_stderr,none": 0.014218371065251156,
+            "acc_norm,none": 0.41723549488054607,
+            "acc_norm_stderr,none": 0.014409825518403108
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.4250149372634933,
+            "acc_stderr,none": 0.004933349621589371,
+            "acc_norm,none": 0.5439155546703844,
+            "acc_norm_stderr,none": 0.004970497804772428
+          }
+        },
+        "elapsed_s": 171.6
+      },
+      "lin_w8a4_pertoken": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 49.443134554502485,
+            "perplexity_stderr,none": 1.8769820194781188,
+            "acc,none": 0.2978847273432952,
+            "acc_stderr,none": 0.00637148113452545
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.3651877133105802,
+            "acc_stderr,none": 0.014070265519268777,
+            "acc_norm,none": 0.3967576791808874,
+            "acc_norm_stderr,none": 0.014296513020180628
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.45937064329814775,
+            "acc_stderr,none": 0.004973280417705754,
+            "acc_norm,none": 0.6102370045807608,
+            "acc_norm_stderr,none": 0.0048669971103883726
+          }
+        },
+        "elapsed_s": 167.5
+      }
+    },
+    "detached_16k": {
+      "bf16": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 4.59935066175311,
+            "perplexity_stderr,none": 0.1033462503349196,
+            "acc,none": 0.6675722879875801,
+            "acc_stderr,none": 0.006563112265118081
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.41723549488054607,
+            "acc_stderr,none": 0.014409825518403108,
+            "acc_norm,none": 0.44880546075085326,
+            "acc_norm_stderr,none": 0.014534599585097566
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.49741087432782316,
+            "acc_stderr,none": 0.004989714512282005,
+            "acc_norm,none": 0.6649073889663414,
+            "acc_norm_stderr,none": 0.004710581496639328
+          }
+        },
+        "elapsed_s": 171.0
+      },
+      "res_int8_pertensor": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 5.898088806433397,
+            "perplexity_stderr,none": 0.14205223013324061,
+            "acc,none": 0.6041141082864351,
+            "acc_stderr,none": 0.006813285290879481
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.4121160409556314,
+            "acc_stderr,none": 0.014383915302225433,
+            "acc_norm,none": 0.4308873720136519,
+            "acc_norm_stderr,none": 0.014471133392642476
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.48904600677155946,
+            "acc_stderr,none": 0.004988583820309417,
+            "acc_norm,none": 0.652459669388568,
+            "acc_norm_stderr,none": 0.00475215893687191
+          }
+        },
+        "elapsed_s": 169.3
+      },
+      "lin_w8a8_pertensor": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 16.794169588252796,
+            "perplexity_stderr,none": 0.48330068001073645,
+            "acc,none": 0.4009314962157966,
+            "acc_stderr,none": 0.006827872515059287
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.3250853242320819,
+            "acc_stderr,none": 0.013688147309729217,
+            "acc_norm,none": 0.3395904436860068,
+            "acc_norm_stderr,none": 0.013839039762820082
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.4107747460665206,
+            "acc_stderr,none": 0.004909689876341989,
+            "acc_norm,none": 0.5413264289982075,
+            "acc_norm_stderr,none": 0.004972708369656724
+          }
+        },
+        "elapsed_s": 182.3
+      },
+      "lin_w8a4_pertoken": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 12.272791278205402,
+            "perplexity_stderr,none": 0.340951733179082,
+            "acc,none": 0.46652435474480886,
+            "acc_stderr,none": 0.006950347710910019
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.3609215017064846,
+            "acc_stderr,none": 0.014034761386175525,
+            "acc_norm,none": 0.39761092150170646,
+            "acc_norm_stderr,none": 0.014301752223279512
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.44682334196375223,
+            "acc_stderr,none": 0.0049614813800239015,
+            "acc_norm,none": 0.6270663214499104,
+            "acc_norm_stderr,none": 0.004825963768771898
+          }
+        },
+        "elapsed_s": 186.7
+      }
+    },
+    "freeze_hadasmooth_16k": {
+      "bf16": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 4.503023730976523,
+            "perplexity_stderr,none": 0.09943139625128627,
+            "acc,none": 0.6669901028527072,
+            "acc_stderr,none": 0.006565991832763116
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.40955631399317405,
+            "acc_stderr,none": 0.014370358632472406,
+            "acc_norm,none": 0.4496587030716723,
+            "acc_norm_stderr,none": 0.014537144444284783
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.49810794662417845,
+            "acc_stderr,none": 0.004989745685820544,
+            "acc_norm,none": 0.663612826130253,
+            "acc_norm_stderr,none": 0.004715075119834874
+          }
+        },
+        "elapsed_s": 169.6
+      },
+      "res_int8_pertensor": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 5.957374009931744,
+            "perplexity_stderr,none": 0.1379183943453649,
+            "acc,none": 0.6025616145934407,
+            "acc_stderr,none": 0.006817854187104055
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.4104095563139932,
+            "acc_stderr,none": 0.01437492219264264,
+            "acc_norm,none": 0.4402730375426621,
+            "acc_norm_stderr,none": 0.014506769524804264
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.4933280223063135,
+            "acc_stderr,none": 0.004989337148571823,
+            "acc_norm,none": 0.6601274646484764,
+            "acc_norm_stderr,none": 0.004726976607130948
+          }
+        },
+        "elapsed_s": 168.8
+      },
+      "lin_w8a8_pertensor": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 8.399108382107405,
+            "perplexity_stderr,none": 0.21268392177789572,
+            "acc,none": 0.5216378808461091,
+            "acc_stderr,none": 0.006959451688268069
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.3848122866894198,
+            "acc_stderr,none": 0.014218371065251156,
+            "acc_norm,none": 0.39761092150170646,
+            "acc_norm_stderr,none": 0.014301752223279512
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.4464250149372635,
+            "acc_stderr,none": 0.004961054589573247,
+            "acc_norm,none": 0.5865365465046803,
+            "acc_norm_stderr,none": 0.004914480534534107
+          }
+        },
+        "elapsed_s": 418.2
+      },
+      "lin_w8a4_pertoken": {
+        "scores": {
+          "lambada_openai": {
+            "name": "lambada_openai",
+            "alias": "lambada_openai",
+            "sample_len": 5153,
+            "perplexity,none": 7.966039213895821,
+            "perplexity_stderr,none": 0.19942494593321577,
+            "acc,none": 0.5330875218319425,
+            "acc_stderr,none": 0.006950708439179919
+          },
+          "arc_challenge": {
+            "name": "arc_challenge",
+            "alias": "arc_challenge",
+            "sample_len": 1172,
+            "acc,none": 0.3873720136518771,
+            "acc_stderr,none": 0.014235872487909897,
+            "acc_norm,none": 0.4052901023890785,
+            "acc_norm_stderr,none": 0.01434686906022932
+          },
+          "hellaswag": {
+            "name": "hellaswag",
+            "alias": "hellaswag",
+            "sample_len": 10042,
+            "acc,none": 0.4735112527384983,
+            "acc_stderr,none": 0.004982774293927861,
+            "acc_norm,none": 0.6319458275243975,
+            "acc_norm_stderr,none": 0.0048129052790665434
+          }
+        },
+        "elapsed_s": 669.0
+      }
+    }
+  }
+}

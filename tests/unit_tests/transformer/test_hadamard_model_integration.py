@@ -45,12 +45,128 @@ def test_hadamard_config_defaults_and_validation():
     with pytest.raises(ValueError, match='supported hidden_size'):
         TransformerConfig(**_base_config_kwargs(1279), hadamard_lm_head=True)
 
-    with pytest.raises(ValueError, match='exactly one dense and one Sylvester'):
-        TransformerConfig(
-            **_base_config_kwargs(1024),
+    # Pure Sylvester / multi-Paley / large-dense widths are accepted by TransformerConfig
+    # and auto-fallback cleanly inside HadamardRotator when fast_triton does not apply.
+    for w in (1024, 1920, 3584):
+        c = TransformerConfig(
+            **_base_config_kwargs(w),
             hadamard_lm_head=True,
             hadamard_transform_impl='fast_triton',
         )
+        assert c.hadamard_transform_impl == 'fast_triton'
+
+
+@pytest.mark.parametrize(
+    'hidden_size,expected_impl',
+    [
+        (80, 'fast_triton'),
+        (768, 'fast_triton'),
+        (1024, 'fast'),
+        (1280, 'fast_triton'),
+        (1536, 'fast_triton'),
+        (1920, 'fast'),
+        (2048, 'fast'),
+        (2560, 'fast_triton'),
+        (3584, 'fast'),
+        (4096, 'fast'),
+        (5120, 'fast_triton'),
+        (7168, 'fast'),
+        (8192, 'fast'),
+    ],
+)
+def test_fast_triton_auto_fallback_across_widths(hidden_size, expected_impl):
+    from megatron.core.transformer.hadamard_triton import TRITON_OK
+
+    if not TRITON_OK:
+        pytest.skip('fast_triton requires triton >= 3.0')
+
+    rot = HadamardRotator(hidden_size, dtype=torch.float32, impl='fast_triton')
+    assert rot.requested_impl == 'fast_triton'
+    assert rot.impl == expected_impl
+
+    torch.manual_seed(3)
+    x = torch.randn(4, hidden_size, dtype=torch.float32)
+    if expected_impl == 'fast':
+        H = build_hadamard_matrix(hidden_size, dtype=torch.float32)
+        assert torch.allclose(rot(x), x @ H.T, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize('hidden_size', [768, 1280, 1920])
+@pytest.mark.parametrize('impl', ['dense', 'fast', 'fast_triton'])
+def test_symmetric_dual_hadamard_tying_single_matrix_folding(monkeypatch, hidden_size, impl):
+    """Verify Symmetric Dual-Hadamard Tying folds into a single W_deploy = W @ H with pos-emb."""
+    from megatron.core import tensor_parallel
+    from megatron.core.models.common.embeddings import language_model_embedding as lme_mod
+    from megatron.core.transformer.hadamard_triton import TRITON_OK
+
+    if impl == 'fast_triton':
+        if not (torch.cuda.is_available() and TRITON_OK):
+            pytest.skip('fast_triton CUDA execution requires CUDA and triton >= 3.0')
+
+    H = build_hadamard_matrix(hidden_size, dtype=torch.float32)
+    assert not torch.allclose(H, H.T, atol=1e-3), f'Expected non-symmetric Paley-I at d={hidden_size}'
+
+    class _DummyVocabEmb(torch.nn.Module):
+        def __init__(self, num_embeddings, embedding_dim, init_method=None, reduce_scatter_embeddings=False, config=None, tp_group=None):
+            super().__init__()
+            self.emb = torch.nn.Embedding(num_embeddings, embedding_dim)
+
+        @property
+        def weight(self):
+            return self.emb.weight
+
+        def forward(self, input_ids):
+            return self.emb(input_ids)
+
+    monkeypatch.setattr(lme_mod, 'get_tensor_model_parallel_group_if_none', lambda g: None)
+    monkeypatch.setattr(tensor_parallel, 'VocabParallelEmbedding', _DummyVocabEmb)
+
+    torch.manual_seed(11)
+    vocab_size, seq_len, batch_size = 64, 5, 2
+    cfg = TransformerConfig(
+        num_layers=2,
+        hidden_size=hidden_size,
+        num_attention_heads=16,
+        params_dtype=torch.float32,
+        hidden_dropout=0.0,
+        use_cpu_initialization=True,
+        hadamard_embedding=True,
+        hadamard_lm_head=True,
+        hadamard_transform_impl=impl,
+        embedding_init_method=lambda w: torch.nn.init.normal_(w, std=0.02),
+    )
+    emb_mod = lme_mod.LanguageModelEmbedding(
+        config=cfg,
+        vocab_size=vocab_size,
+        max_sequence_length=seq_len,
+        position_embedding_type='learned_absolute',
+    )
+    assert emb_mod.hadamard_rotator.transpose is True
+    head_rot = HadamardRotator(hidden_size, dtype=torch.float32, impl=impl, transpose=False)
+
+    dev = torch.device('cuda' if impl == 'fast_triton' else 'cpu')
+    emb_mod = emb_mod.to(dev)
+    head_rot = head_rot.to(dev)
+    trunk = torch.nn.Linear(hidden_size, hidden_size, bias=False, device=dev, dtype=torch.float32)
+
+    input_ids = torch.randint(0, vocab_size, (batch_size, seq_len), device=dev)
+    position_ids = torch.arange(seq_len, device=dev).unsqueeze(0).expand(batch_size, -1)
+
+    # Training forward: (W[ids] @ H + pos) -> trunk -> (h @ H.T) @ W.T
+    W = emb_mod.word_embeddings.weight.detach().clone()
+    x_train = emb_mod(input_ids, position_ids)  # [s, b, h]
+    h_train = trunk(x_train)
+    logits_train = torch.nn.functional.linear(head_rot(h_train), W)
+
+    # Folded deployment: single matrix W_deploy = W @ H for both embedding lookup and LM head
+    W_deploy = W @ H.to(dev)
+    pos = emb_mod.position_embeddings(position_ids)
+    x_deploy = (torch.nn.functional.embedding(input_ids, W_deploy) + pos).transpose(0, 1).contiguous()
+    h_deploy = trunk(x_deploy)
+    logits_deploy = torch.nn.functional.linear(h_deploy, W_deploy)
+
+    assert torch.allclose(x_train, x_deploy, atol=1e-4, rtol=1e-4)
+    assert torch.allclose(logits_train, logits_deploy, atol=1e-4, rtol=1e-4)
 
 
 def test_hadamard_cli_flags_and_freeze_final_layernorm_cli():

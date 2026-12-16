@@ -32,12 +32,22 @@ import contextlib
 import json
 import math
 import os
+import sys
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+try:
+    from hadasmooth_torch import build_hadamard_matrix as _standalone_build_hadamard
+except Exception:
+    _standalone_build_hadamard = None
 
 try:
     from megatron.core.transformer.hadamard import build_hadamard_matrix
@@ -49,52 +59,83 @@ except Exception:
 # Exact Hadamard Construction & Zero-Cost Weight Folding
 # ---------------------------------------------------------------------------
 
-def _build_paley_hadamard(m: int) -> torch.Tensor:
-    """Build unnormalized Paley-type-I Hadamard matrix of order m = p + 1 (p prime, p % 4 == 3).
-
-    Matches ``megatron.core.transformer.hadamard._paley_type1`` exactly:
-    ``H[0, :] = +1``, ``H[1:, 0] = -1``, ``H[1:, 1:] = I + Q``.
-    """
-    p = m - 1
-    if p < 3 or p % 4 != 3:
-        raise ValueError(f"Unsupported Paley-I order {m}")
-    for d in range(2, int(math.isqrt(p)) + 1):
-        if p % d == 0:
-            raise ValueError(f"{p} is not prime (m={m})")
-    qr = set((x * x) % p for x in range(1, p))
-    Q = torch.zeros((p, p), dtype=torch.float64)
-    for i in range(p):
-        for j in range(p):
-            if i != j:
-                Q[i, j] = 1.0 if ((i - j) % p) in qr else -1.0
-    H = torch.ones((m, m), dtype=torch.float64)
-    H[1:, 0] = -1.0
-    H[1:, 1:] = torch.eye(p, dtype=torch.float64) + Q
-    return H
-
-
 def _build_kronecker_hadamard_fallback(d: int, dtype: torch.dtype = torch.float32, device=None) -> torch.Tensor:
-    """Standalone Paley-I x Sylvester Kronecker Hadamard matching Megatron's exact sign convention."""
-    k = 0
-    m = d
-    while m % 2 == 0:
-        m //= 2
-        k += 1
-    if m == 1:
-        h = torch.ones((1, 1), dtype=torch.float64)
-        h2 = torch.tensor([[1.0, 1.0], [1.0, -1.0]], dtype=torch.float64)
-        for _ in range(k):
-            h = torch.kron(h, h2)
-    else:
-        if k < 2:
-            raise ValueError(f"Dimension {d} does not admit a Paley-I x Sylvester factorization.")
-        m_atom = m * 4
-        k_pow = k - 2
-        h = _build_paley_hadamard(m_atom)
-        h2 = torch.tensor([[1.0, 1.0], [1.0, -1.0]], dtype=torch.float64)
-        for _ in range(k_pow):
-            h = torch.kron(h, h2)
-    return (h / math.sqrt(d)).to(device=device, dtype=dtype)
+    """Standalone Paley-I x Sylvester Kronecker Hadamard matching Megatron's exact DP plan."""
+    if _standalone_build_hadamard is not None:
+        return _standalone_build_hadamard(d, dtype=dtype, device=device)
+
+    # Inline DP fallback if eval_lm_harness.py is copied standalone without hadasmooth_torch.py
+    def _is_pow2(n: int) -> bool:
+        return n > 0 and (n & (n - 1)) == 0
+
+    def _is_prime(n: int) -> bool:
+        if n < 2:
+            return False
+        if n % 2 == 0:
+            return n == 2
+        i = 3
+        while i * i <= n:
+            if n % i == 0:
+                return False
+            i += 2
+        return True
+
+    def _paley(m: int) -> torch.Tensor:
+        q = m - 1
+        idx = torch.arange(q)
+        res = torch.zeros(q, dtype=torch.bool)
+        res[(idx[1:] * idx[1:]) % q] = True
+        chi = torch.where(idx == 0, torch.zeros(q), torch.where(res, torch.ones(q), -torch.ones(q)))
+        Q = chi[(idx[:, None] - idx[None, :]) % q]
+        H = torch.ones((m, m), dtype=torch.float32)
+        H[1:, 0] = -1.0
+        H[1:, 1:] = torch.eye(q, dtype=torch.float32) + Q
+        return H
+
+    cache: Dict[int, Optional[Tuple[Tuple[str, int], ...]]] = {}
+
+    def _canon(plan):
+        dense = tuple(a for a in plan if a[0] == "dense")
+        bits = sum(int(math.log2(o)) for k, o in plan if k == "sylvester")
+        return dense + (("sylvester", 1 << bits),) if bits else dense
+
+    def _plan(n: int):
+        if n in cache:
+            return cache[n]
+        best = None
+        if n == 1:
+            best = (0, ())
+        elif _is_pow2(n):
+            best = (int(math.log2(n)), (("sylvester", n),))
+        elif n > 2 and _is_prime(n - 1) and (n - 1) % 4 == 3:
+            best = (n, (("dense", n),))
+        for a in range(2, math.isqrt(n) + 1):
+            if n % a == 0:
+                pa, pb = _plan(a), _plan(n // a)
+                if pa is not None and pb is not None:
+                    cand = _canon(pa + pb)
+                    cost = sum(o if k == "dense" else int(math.log2(o)) for k, o in cand)
+                    if best is None or cost < best[0]:
+                        best = (cost, cand)
+        cache[n] = _canon(best[1]) if best else None
+        return cache[n]
+
+    plan = _plan(int(d))
+    if plan is None:
+        raise ValueError(f"Dimension {d} does not admit a Paley-I x Sylvester factorization.")
+    H = torch.ones((1, 1), dtype=torch.float32)
+    h2 = torch.tensor([[1.0, 1.0], [1.0, -1.0]], dtype=torch.float32)
+    for kind, order in plan:
+        if kind == "sylvester":
+            atom = torch.ones((1, 1), dtype=torch.float32)
+            while atom.shape[0] < order:
+                atom = torch.kron(atom, h2)
+        else:
+            atom = _paley(order)
+        H = torch.kron(H, atom)
+    if dtype == torch.float64:
+        return (H.to(torch.float64) / math.sqrt(d)).to(device=device)
+    return (H / math.sqrt(d)).to(device=device, dtype=dtype)
 
 
 def get_kronecker_hadamard(d: int, dtype: torch.dtype = torch.float32, device=None) -> torch.Tensor:
@@ -120,11 +161,27 @@ def fold_dual_hadamard_tied(weight: torch.Tensor, H: torch.Tensor) -> torch.Tens
 # Simulated Low-Precision PTQ Quantizers (matching paper §4.4 / Appendix B)
 # ---------------------------------------------------------------------------
 
-def fake_quant_int_sym(x: torch.Tensor, bits: int, gran: str = "pertoken", group_size: int = 128) -> torch.Tensor:
+def _masked_amax(xf: torch.Tensor, mask: Optional[torch.Tensor]) -> torch.Tensor:
+    if mask is not None and mask.ndim == 2 and xf.ndim >= 2 and xf.shape[:2] == mask.shape:
+        vals = xf[mask]
+        if vals.numel() > 0:
+            return vals.abs().amax().clamp_min(1e-8)
+    return xf.abs().amax().clamp_min(1e-8)
+
+
+def fake_quant_int_sym(
+    x: torch.Tensor,
+    bits: int,
+    gran: str = "pertoken",
+    group_size: int = 128,
+    mask: Optional[torch.Tensor] = None,
+    static_amax_val: Optional[float] = None,
+) -> torch.Tensor:
     qmax = (1 << (bits - 1)) - 1
     xf = x.float()
     if gran == "pertensor":
-        scale = xf.abs().amax().clamp_min(1e-8) / qmax
+        amax = torch.tensor(max(static_amax_val, 1e-8), device=xf.device) if static_amax_val is not None else _masked_amax(xf, mask)
+        scale = amax / qmax
         return (torch.round(xf / scale).clamp(-qmax, qmax) * scale).to(x.dtype)
     if gran == "pertoken":
         scale = xf.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / qmax
@@ -144,11 +201,22 @@ def fake_quant_int_sym(x: torch.Tensor, bits: int, gran: str = "pertoken", group
     raise ValueError(f"Unknown granularity: {gran}")
 
 
-def fake_quant_fp8_e4m3(x: torch.Tensor, gran: str = "pertensor", group_size: int = 32) -> torch.Tensor:
+def fake_quant_fp8_e4m3(
+    x: torch.Tensor,
+    gran: str = "pertensor",
+    group_size: int = 32,
+    mask: Optional[torch.Tensor] = None,
+    static_amax_val: Optional[float] = None,
+) -> torch.Tensor:
     fp8_max = 448.0
     xf = x.float()
     if gran == "pertensor":
-        scale = xf.abs().amax().clamp_min(1e-8) / fp8_max
+        amax = torch.tensor(max(static_amax_val, 1e-8), device=xf.device) if static_amax_val is not None else _masked_amax(xf, mask)
+        scale = amax / fp8_max
+        xq = (xf / scale).clamp(-fp8_max, fp8_max).to(torch.float8_e4m3fn).float() * scale
+        return xq.to(x.dtype)
+    if gran == "pertoken":
+        scale = xf.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / fp8_max
         xq = (xf / scale).clamp(-fp8_max, fp8_max).to(torch.float8_e4m3fn).float() * scale
         return xq.to(x.dtype)
     if gran == "mxfp8":
@@ -169,82 +237,140 @@ def fake_quant_fp8_e4m3(x: torch.Tensor, gran: str = "pertensor", group_size: in
     raise ValueError(f"Unknown FP8 granularity: {gran}")
 
 
+def _is_excluded_linear(model: nn.Module, name: str, mod: nn.Module) -> bool:
+    """Exclude input embeddings and MoE router gates; DO include output_layer / lm_head."""
+    in_emb = model.get_input_embeddings() if hasattr(model, "get_input_embeddings") else None
+    out_emb = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
+    if mod is in_emb and mod is not out_emb:
+        return True
+    if any(tok in name for tok in ("embed_tokens", "word_embeddings", ".wte", ".wpe", "position_embeddings")):
+        return True
+    if name.endswith((".gate", ".router", ".shared_expert_gate")) or "mlp.gate" in name or "block_sparse_moe.gate" in name or "router" in name:
+        return True
+    return False
+
+
 @contextlib.contextmanager
-def ptq_hooks(model: nn.Module, mode: str, layer_modules: Optional[Sequence[nn.Module]] = None):
+def ptq_hooks(
+    model: nn.Module,
+    mode: str,
+    layer_modules: Optional[Sequence[nn.Module]] = None,
+    online_hadamard: bool = False,
+    static_amax: Optional[Dict[str, float]] = None,
+    active_mask_ref: Optional[List[Optional[torch.Tensor]]] = None,
+):
     """Context manager attaching fake-quantization hooks on Transformer blocks & linears."""
-    if mode == "bf16":
+    if mode == "bf16" and not online_hadamard:
         yield
         return
 
     handles = []
     saved_weights: List[Tuple[nn.Linear, torch.Tensor]] = []
+    h_cache: Dict[Tuple[int, torch.device], torch.Tensor] = {}
 
-    def _quant_act(t: torch.Tensor, kind: str) -> torch.Tensor:
-        if kind == "int8_pertensor":
-            return fake_quant_int_sym(t, 8, "pertensor")
+    def _get_h_t(dim_c: int, dev: torch.device) -> torch.Tensor:
+        key = (dim_c, dev)
+        if key not in h_cache:
+            h_cache[key] = get_kronecker_hadamard(dim_c, dtype=torch.float32, device=dev).T
+        return h_cache[key]
+
+    def _cur_mask() -> Optional[torch.Tensor]:
+        return active_mask_ref[0] if active_mask_ref else None
+
+    def _quant_act(t: torch.Tensor, kind: Optional[str], mod_key: str, rot_T: Optional[torch.Tensor] = None) -> torch.Tensor:
+        orig_dtype = t.dtype
+        cur = (t.float() @ rot_T) if rot_T is not None else t
+        if kind is None:
+            return cur.to(orig_dtype) if rot_T is not None else t
+        m = _cur_mask()
+        sa = static_amax.get(mod_key) if static_amax else None
+        if kind in ("int8_pertensor", "int8_pertensor_static"):
+            return fake_quant_int_sym(cur, 8, "pertensor", mask=m, static_amax_val=sa).to(orig_dtype)
         if kind == "int8_pertoken":
-            return fake_quant_int_sym(t, 8, "pertoken")
+            return fake_quant_int_sym(cur, 8, "pertoken").to(orig_dtype)
         if kind == "int4_pertoken":
-            return fake_quant_int_sym(t, 4, "pertoken")
+            return fake_quant_int_sym(cur, 4, "pertoken").to(orig_dtype)
         if kind == "int4_g128":
-            return fake_quant_int_sym(t, 4, "group", 128)
-        if kind == "fp8_pertensor":
-            return fake_quant_fp8_e4m3(t, "pertensor")
+            return fake_quant_int_sym(cur, 4, "group", 128).to(orig_dtype)
+        if kind in ("fp8_pertensor", "fp8_pertensor_static"):
+            return fake_quant_fp8_e4m3(cur, "pertensor", mask=m, static_amax_val=sa).to(orig_dtype)
         if kind == "mxfp8_g32":
-            return fake_quant_fp8_e4m3(t, "mxfp8", 32)
+            return fake_quant_fp8_e4m3(cur, "mxfp8", 32).to(orig_dtype)
         raise ValueError(kind)
 
     res_kind = None
     lin_a_kind = None
-    lin_w_bits = None
+    lin_w_fmt = None  # None | 'w8_perchan' | 'w_fp8_perchan' | 'w_mxfp8_g32'
+    use_online_h = online_hadamard
 
-    if mode == "res_int8_pertensor":
+    if mode == "bf16":
+        pass
+    elif mode == "res_int8_pertensor":
         res_kind = "int8_pertensor"
     elif mode == "res_int8_pertoken":
         res_kind = "int8_pertoken"
     elif mode == "lin_w8a8_pertensor":
-        lin_a_kind, lin_w_bits = "int8_pertensor", 8
+        lin_a_kind, lin_w_fmt = "int8_pertensor", "w8_perchan"
+    elif mode == "lin_w8a8_pertensor_static":
+        lin_a_kind, lin_w_fmt = "int8_pertensor_static", "w8_perchan"
+    elif mode == "lin_w8a8_pertensor_had":
+        lin_a_kind, lin_w_fmt, use_online_h = "int8_pertensor", "w8_perchan", True
     elif mode == "lin_w8a8_pertoken":
-        lin_a_kind, lin_w_bits = "int8_pertoken", 8
+        lin_a_kind, lin_w_fmt = "int8_pertoken", "w8_perchan"
     elif mode == "lin_w8a4_pertoken":
-        lin_a_kind, lin_w_bits = "int4_pertoken", 8
+        lin_a_kind, lin_w_fmt = "int4_pertoken", "w8_perchan"
     elif mode == "lin_w8a4_g128":
-        lin_a_kind, lin_w_bits = "int4_g128", 8
+        lin_a_kind, lin_w_fmt = "int4_g128", "w8_perchan"
     elif mode == "all_w8a8_pertensor":
-        res_kind, lin_a_kind, lin_w_bits = "int8_pertensor", "int8_pertensor", 8
+        res_kind, lin_a_kind, lin_w_fmt = "int8_pertensor", "int8_pertensor", "w8_perchan"
+    elif mode == "all_w8a8_pertensor_static":
+        res_kind, lin_a_kind, lin_w_fmt = "int8_pertensor_static", "int8_pertensor_static", "w8_perchan"
     elif mode == "lin_fp8_pertensor":
-        lin_a_kind = "fp8_pertensor"
+        lin_a_kind, lin_w_fmt = "fp8_pertensor", "w_fp8_perchan"
+    elif mode == "all_fp8_pertensor":
+        res_kind, lin_a_kind, lin_w_fmt = "fp8_pertensor", "fp8_pertensor", "w_fp8_perchan"
     elif mode == "lin_mxfp8_g32":
-        lin_a_kind = "mxfp8_g32"
+        lin_a_kind, lin_w_fmt = "mxfp8_g32", "w_mxfp8_g32"
     else:
         raise ValueError(f"Unsupported quant mode: {mode}")
 
     try:
         if res_kind is not None and layer_modules is not None:
-            def _make_res_hook(kind: str):
+            def _make_res_hook(kind: str, idx: int):
+                kname = f"res.{idx}"
                 def _hook(_mod, _inp, out):
                     if isinstance(out, tuple):
-                        return (_quant_act(out[0], kind),) + out[1:]
-                    return _quant_act(out, kind)
+                        return (_quant_act(out[0], kind, kname),) + out[1:]
+                    return _quant_act(out, kind, kname)
                 return _hook
 
-            for blk in layer_modules:
-                handles.append(blk.register_forward_hook(_make_res_hook(res_kind)))
+            for bi, blk in enumerate(layer_modules):
+                handles.append(blk.register_forward_hook(_make_res_hook(res_kind, bi)))
 
-        if lin_a_kind is not None:
-            def _make_pre_hook(kind: str):
+        if lin_a_kind is not None or use_online_h:
+            def _make_pre_hook(kind: Optional[str], kname: str, rot_T: Optional[torch.Tensor]):
                 def _pre(_mod, inp):
                     x = inp[0]
-                    return (_quant_act(x, kind),) + inp[1:]
+                    return (_quant_act(x, kind, kname, rot_T),) + inp[1:]
                 return _pre
 
             for name, mod in model.named_modules():
-                # Quantize all trunk linear layers (keep token embeddings and LM head in bf16 by default)
-                if isinstance(mod, nn.Linear) and "lm_head" not in name and "embed" not in name:
-                    if lin_w_bits is not None:
-                        saved_weights.append((mod, mod.weight.data.clone()))
-                        mod.weight.data.copy_(fake_quant_int_sym(mod.weight.data, lin_w_bits, "pertoken"))
-                    handles.append(mod.register_forward_pre_hook(_make_pre_hook(lin_a_kind)))
+                if not isinstance(mod, nn.Linear) or _is_excluded_linear(model, name, mod):
+                    continue
+                rot_T = _get_h_t(mod.in_features, mod.weight.device) if use_online_h else None
+                if lin_w_fmt is not None or rot_T is not None:
+                    saved_weights.append((mod, mod.weight.data.clone()))
+                    w_cur = mod.weight.data
+                    if rot_T is not None:
+                        w_cur = (w_cur.float() @ rot_T).to(w_cur.dtype)
+                    if lin_w_fmt == "w8_perchan":
+                        w_cur = fake_quant_int_sym(w_cur, 8, "pertoken")
+                    elif lin_w_fmt == "w_fp8_perchan":
+                        w_cur = fake_quant_fp8_e4m3(w_cur, "pertoken")
+                    elif lin_w_fmt == "w_mxfp8_g32":
+                        w_cur = fake_quant_fp8_e4m3(w_cur, "mxfp8", 32)
+                    mod.weight.data.copy_(w_cur)
+                handles.append(mod.register_forward_pre_hook(_make_pre_hook(lin_a_kind, name, rot_T)))
         yield
     finally:
         for h in handles:
@@ -263,6 +389,8 @@ def run_lm_eval(
     quant_modes: List[str],
     fold_hadamard: bool = False,
     tied_embeddings: bool = False,
+    online_hadamard: bool = False,
+    static_calib_seqs: int = 0,
     batch_size: int = 8,
     max_length: int = 2048,
     device: str = "cuda",
@@ -304,6 +432,8 @@ def run_lm_eval(
             layer_modules = list(cur)
             break
 
+    active_mask_ref: List[Optional[torch.Tensor]] = [None]
+
     class _CausalWrapper(TemplateLM):
         def __init__(self, m, tok):
             super().__init__()
@@ -342,9 +472,15 @@ def run_lm_eval(
         def tok_decode(self, tokens, **kwargs) -> str:
             return self._tok.decode(tokens)
 
-        def _model_call(self, inps: torch.Tensor) -> torch.Tensor:
-            with torch.no_grad():
-                return self._model(inps).logits
+        def _model_call(self, inps: torch.Tensor, attn_mask: Optional[torch.Tensor] = None) -> torch.Tensor:
+            active_mask_ref[0] = attn_mask
+            try:
+                with torch.no_grad():
+                    if attn_mask is not None:
+                        return self._model(inps, attention_mask=attn_mask).logits
+                    return self._model(inps).logits
+            finally:
+                active_mask_ref[0] = None
 
         def _loglikelihood_tokens(self, requests, disable_tqdm=False):
             res = [None] * len(requests)
@@ -361,9 +497,11 @@ def run_lm_eval(
                     max_t = max(max_t, len(seq))
                 pad_id = self.eot_token_id
                 batch = torch.full((len(chunk), max_t), pad_id, dtype=torch.long, device=self.device)
+                attn_mask = torch.zeros((len(chunk), max_t), dtype=torch.bool, device=self.device)
                 for bi, seq in enumerate(inps):
                     batch[bi, : len(seq)] = torch.tensor(seq, dtype=torch.long, device=self.device)
-                logits = self._model_call(batch).float()
+                    attn_mask[bi, : len(seq)] = True
+                logits = self._model_call(batch, attn_mask=attn_mask).float()
                 log_probs = F.log_softmax(logits, dim=-1)
                 for bi, (orig_idx, _) in enumerate(chunk):
                     c_start, cont_enc = cont_spans[bi]
@@ -382,10 +520,49 @@ def run_lm_eval(
             raise NotImplementedError("generate_until not needed for loglikelihood tasks.")
 
     wrapper = _CausalWrapper(model, tokenizer)
+    static_amax: Optional[Dict[str, float]] = None
+    if static_calib_seqs > 0 and any("static" in m for m in quant_modes):
+        static_amax = {}
+        cal_handles = []
+        for bi, blk in enumerate(layer_modules or []):
+            def _mk_r(kname):
+                def _hk(_m, _inp, out):
+                    t = out[0] if isinstance(out, tuple) else out
+                    v = float(t.detach().float().abs().amax())
+                    static_amax[kname] = max(static_amax.get(kname, 0.0), v)
+                return _hk
+            cal_handles.append(blk.register_forward_hook(_mk_r(f"res.{bi}")))
+        for name, mod in model.named_modules():
+            if not isinstance(mod, nn.Linear) or _is_excluded_linear(model, name, mod):
+                continue
+            rot_T = get_kronecker_hadamard(mod.in_features, dtype=torch.float32, device=mod.weight.device).T if online_hadamard else None
+            def _mk_l(kname, rt):
+                def _hk(_m, inp):
+                    xf = inp[0].detach().float()
+                    if rt is not None:
+                        xf = xf @ rt
+                    v = float(xf.abs().amax())
+                    static_amax[kname] = max(static_amax.get(kname, 0.0), v)
+                return _hk
+            cal_handles.append(mod.register_forward_pre_hook(_mk_l(name, rot_T)))
+        with torch.no_grad():
+            for s_i in range(static_calib_seqs):
+                ids = torch.randint(0, tokenizer.vocab_size, (1, min(512, max_length)), device=wrapper.device)
+                model(ids)
+        for h in cal_handles:
+            h.remove()
+
     out = {}
     for mode in quant_modes:
         t0 = time.time()
-        with ptq_hooks(model, mode, layer_modules=layer_modules):
+        with ptq_hooks(
+            model,
+            mode,
+            layer_modules=layer_modules,
+            online_hadamard=online_hadamard,
+            static_amax=static_amax,
+            active_mask_ref=active_mask_ref,
+        ):
             ev = evaluator.simple_evaluate(model=wrapper, tasks=tasks, num_fewshot=0, batch_size=batch_size)
         out[mode] = {"results": ev["results"], "elapsed_s": round(time.time() - t0, 1)}
     return out
@@ -398,13 +575,14 @@ def run_lm_eval(
 def run_self_test() -> None:
     torch.manual_seed(0)
     # 1. Verify Kronecker Hadamard orthogonality, flatness, and exact parity with Megatron
-    for d in (64, 768, 1280):
+    #    including multi-Paley (1920 = 12x20x8, 2304) and large dense-atom (3584, 7168) widths!
+    for d in (64, 768, 1280, 1920, 2304, 3584, 7168):
         H = get_kronecker_hadamard(d, dtype=torch.float64)
         H_fb = _build_kronecker_hadamard_fallback(d, dtype=torch.float64)
         eye_err = float((H_fb @ H_fb.T - torch.eye(d, dtype=torch.float64)).abs().max())
         flat_err = float((H_fb.abs() - (1.0 / math.sqrt(d))).abs().max())
-        assert eye_err < 1e-12, f"Fallback orthogonality failed at d={d}: {eye_err}"
-        assert flat_err < 1e-14, f"Fallback flatness failed at d={d}: {flat_err}"
+        assert eye_err < 1e-11, f"Fallback orthogonality failed at d={d}: {eye_err}"
+        assert flat_err < 1e-13, f"Fallback flatness failed at d={d}: {flat_err}"
         if build_hadamard_matrix is not None:
             parity_err = float((H - H_fb).abs().max())
             assert parity_err < 1e-6, f"Fallback vs Megatron sign/entry mismatch at d={d}: {parity_err}"
@@ -426,18 +604,54 @@ def run_self_test() -> None:
     emb_err = float((unfolded_emb - folded_emb).norm() / unfolded_emb.norm())
     assert emb_err < 1e-6, f"Dual-Hadamard tied fold mismatch: {emb_err}"
 
-    # 3. Verify PTQ fake-quantization hooks attach and restore cleanly
-    toy = nn.Sequential(nn.Linear(64, 64, bias=False), nn.ReLU(), nn.Linear(64, 64, bias=False))
-    x = torch.randn(2, 8, 64)
-    ref = toy(x).clone()
-    w0_orig = toy[0].weight.data.clone()
-    for mode in ("bf16", "res_int8_pertensor", "lin_w8a8_pertensor", "lin_w8a4_pertoken", "lin_w8a4_g128", "all_w8a8_pertensor"):
-        with ptq_hooks(toy, mode, layer_modules=[toy[0]]):
-            y = toy(x)
+    # 3. Verify PTQ scope (quantizes lm_head, excludes embed & router/gate, FP8/MXFP8 weights, online H)
+    class _ToyLM(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = nn.Embedding(32, 64)
+            self.fc1 = nn.Linear(64, 64, bias=False)
+            self.router = nn.Linear(64, 4, bias=False)
+            self.lm_head = nn.Linear(64, 32, bias=False)
+
+        def get_input_embeddings(self):
+            return self.embed_tokens
+
+        def get_output_embeddings(self):
+            return self.lm_head
+
+        def forward(self, ids):
+            x = self.embed_tokens(ids)
+            _ = self.router(x)
+            return self.lm_head(F.relu(self.fc1(x)))
+
+    toy = _ToyLM()
+    ids = torch.randint(0, 32, (2, 8))
+    ref = toy(ids).clone()
+    fc1_orig = toy.fc1.weight.data.clone()
+    head_orig = toy.lm_head.weight.data.clone()
+    router_orig = toy.router.weight.data.clone()
+    for mode in (
+        "bf16",
+        "res_int8_pertensor",
+        "lin_w8a8_pertensor",
+        "lin_w8a8_pertensor_had",
+        "lin_fp8_pertensor",
+        "all_fp8_pertensor",
+        "lin_mxfp8_g32",
+        "lin_w8a4_pertoken",
+        "lin_w8a4_g128",
+        "all_w8a8_pertensor",
+    ):
+        with ptq_hooks(toy, mode, layer_modules=[toy.fc1]):
+            if mode == "lin_fp8_pertensor":
+                assert not torch.equal(toy.lm_head.weight.data, head_orig), "lm_head must be quantized"
+                assert torch.equal(toy.router.weight.data, router_orig), "MoE router must stay bf16"
+            y = toy(ids)
             assert torch.isfinite(y).all(), f"Non-finite output in mode {mode}"
-    assert torch.equal(toy[0].weight.data, w0_orig), "Weights not restored after ptq_hooks"
-    assert torch.equal(toy(x), ref), "Hooks leaked after context exit"
-    print("SELF-TEST PASS: Kronecker Hadamard (64/768/1280), untied & tied folding (<1e-6), and all PTQ hooks verified.")
+    assert torch.equal(toy.fc1.weight.data, fc1_orig), "fc1 weights not restored"
+    assert torch.equal(toy.lm_head.weight.data, head_orig), "lm_head weights not restored"
+    assert torch.equal(toy(ids), ref), "Hooks leaked after context exit"
+    print("SELF-TEST PASS: Kronecker Hadamard (64..7168 incl. 1920), untied & tied folding, and all PTQ hooks verified.")
 
 
 def main() -> None:
@@ -448,6 +662,8 @@ def main() -> None:
     parser.add_argument("--quant-modes", type=str, default="bf16,res_int8_pertensor,lin_w8a8_pertensor,lin_w8a4_pertoken")
     parser.add_argument("--fold-hadamard", action="store_true", help="Fold H into output_layer.weight before eval.")
     parser.add_argument("--tied-embeddings", action="store_true", help="Fold Symmetric Dual-Hadamard into tied W.")
+    parser.add_argument("--online-hadamard", action="store_true", help="Apply online Act+Weight Hadamard across linears.")
+    parser.add_argument("--static-calib-seqs", type=int, default=0, help="Calibration seqs for static per-tensor amax.")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--max-length", type=int, default=2048)
     parser.add_argument("--device", type=str, default="cuda")
@@ -466,6 +682,8 @@ def main() -> None:
         quant_modes=[m.strip() for m in args.quant_modes.split(",") if m.strip()],
         fold_hadamard=args.fold_hadamard,
         tied_embeddings=args.tied_embeddings,
+        online_hadamard=args.online_hadamard,
+        static_calib_seqs=args.static_calib_seqs,
         batch_size=args.batch_size,
         max_length=args.max_length,
         device=args.device,

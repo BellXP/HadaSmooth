@@ -5,8 +5,8 @@
 import pytest
 import torch
 
-from megatron.core.transformer.hadamard import HadamardRotator
-from megatron.core.transformer.hadamard_triton import TRITON_OK
+from megatron.core.transformer.hadamard import HadamardRotator, hadamard_transform_plan
+from megatron.core.transformer.hadamard_triton import TRITON_OK, split_plan_fast_triton
 
 pytestmark = pytest.mark.skipif(
     not (torch.cuda.is_available() and TRITON_OK),
@@ -14,20 +14,26 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.parametrize('hidden_size', [80, 1280, 1920])
-@pytest.mark.parametrize('dtype,atol', [(torch.float32, 1e-4), (torch.bfloat16, 2e-2)])
-def test_fast_triton_matches_dense_forward_backward(hidden_size, dtype, atol):
-    if hidden_size == 1920:
-        with pytest.raises(ValueError, match='exactly one dense and one Sylvester'):
-            HadamardRotator(hidden_size, dtype=dtype, impl='fast_triton')
-        return
+@pytest.mark.parametrize('hidden_size', [1024, 1920, 3584])
+def test_split_plan_fast_triton_rejects_unsupported_plans(hidden_size):
+    plan = hadamard_transform_plan(hidden_size)
+    with pytest.raises(ValueError):
+        split_plan_fast_triton(plan)
 
+
+@pytest.mark.parametrize(
+    'hidden_size',
+    [80, 768, 1024, 1280, 1536, 1920, 2048, 2560, 3584, 4096, 5120, 7168, 8192],
+)
+@pytest.mark.parametrize('dtype,atol', [(torch.float32, 1e-4), (torch.bfloat16, 2e-2)])
+@pytest.mark.parametrize('transpose', [False, True])
+def test_fast_triton_matches_dense_forward_backward(hidden_size, dtype, atol, transpose):
     torch.manual_seed(42)
-    x = torch.randn(256, hidden_size, device='cuda', dtype=dtype)
+    x = torch.randn(32, hidden_size, device='cuda', dtype=dtype)
     grad_out = torch.randn_like(x)
 
-    rot_triton = HadamardRotator(hidden_size, dtype=dtype, impl='fast_triton').cuda()
-    rot_dense = HadamardRotator(hidden_size, dtype=dtype, impl='dense').cuda()
+    rot_triton = HadamardRotator(hidden_size, dtype=dtype, impl='fast_triton', transpose=transpose).cuda()
+    rot_dense = HadamardRotator(hidden_size, dtype=dtype, impl='dense', transpose=transpose).cuda()
 
     x1 = x.clone().requires_grad_(True)
     y1 = rot_triton(x1)

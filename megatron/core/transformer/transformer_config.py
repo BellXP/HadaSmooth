@@ -2307,18 +2307,13 @@ class TransformerConfig(ModelParallelConfig):
                 f"got {self.hadamard_transform_impl!r}."
             )
         if self.hadamard_embedding or self.hadamard_lm_head:
-            from megatron.core.transformer.hadamard import (
-                hadamard_order_supported,
-                hadamard_transform_plan,
-            )
+            from megatron.core.transformer.hadamard import hadamard_order_supported
+
             if not hadamard_order_supported(self.hidden_size):
                 raise ValueError(
                     f'Hadamard rotation requires a supported hidden_size order, '
                     f'got hidden_size={self.hidden_size}.'
                 )
-            if self.hadamard_transform_impl == 'fast_triton':
-                from megatron.core.transformer.hadamard_triton import split_plan_fast_triton
-                split_plan_fast_triton(hadamard_transform_plan(self.hidden_size))
 
         if self.lm_head_hidden_detach:
             if self.lm_head_intercept_decoupled:

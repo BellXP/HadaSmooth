@@ -429,6 +429,7 @@ class HadamardRotator(torch.nn.Module):
         hidden_size: int,
         dtype: Optional[torch.dtype] = None,
         impl: str = 'fast',
+        transpose: bool = False,
     ) -> None:
         super().__init__()
         if impl not in self._VALID_IMPLS:
@@ -436,10 +437,14 @@ class HadamardRotator(torch.nn.Module):
         _reject_meta_default_device()
         _validate_float_dtype(dtype)
         self.hidden_size = int(hidden_size)
+        self.requested_impl = impl
         self.impl = impl
+        self.transpose = bool(transpose)
         self.transform_plan = hadamard_transform_plan(self.hidden_size)
-        if impl == 'fast_triton':
-            # Fail fast at construction time: require triton >= 3.0 and a supported plan.
+        if self.impl == 'fast_triton':
+            # Fail fast on missing Triton or unsupported dtype; auto-fallback to 'fast' on
+            # pure Sylvester (e.g. 1024..8192), multi-Paley (e.g. 1920/2304/3200), or
+            # large dense atoms (dense_order > 64, e.g. 3584/7168).
             from megatron.core.transformer.hadamard_triton import (
                 TRITON_OK,
                 dot_pad_order,
@@ -455,15 +460,20 @@ class HadamardRotator(torch.nn.Module):
                     f"impl='fast_triton' supports fp32/bf16/fp16 atom dtypes (tl.dot has no "
                     f"{dtype} path); use impl='fast' for {dtype}"
                 )
-            f, p = split_plan_fast_triton(self.transform_plan)
-            self._triton_dense_order = f
-            self._triton_syl_order = p
-            self._triton_pad_order = dot_pad_order(f)
-            self._triton_dense_idx = next(
-                i for i, (kind, _) in enumerate(self.transform_plan) if kind == 'dense'
-            )
-        if impl == 'dense':
+            try:
+                f, p = split_plan_fast_triton(self.transform_plan)
+                self._triton_dense_order = f
+                self._triton_syl_order = p
+                self._triton_pad_order = dot_pad_order(f)
+                self._triton_dense_idx = next(
+                    i for i, (kind, _) in enumerate(self.transform_plan) if kind == 'dense'
+                )
+            except ValueError:
+                self.impl = 'fast'
+        if self.impl == 'dense':
             matrix = build_hadamard_matrix(self.hidden_size)
+            if self.transpose:
+                matrix = matrix.t().contiguous()
             if dtype is not None and matrix.dtype != dtype:
                 matrix = matrix.to(dtype=dtype)
             self.register_buffer('hadamard', matrix, persistent=False)
@@ -472,10 +482,12 @@ class HadamardRotator(torch.nn.Module):
                 if kind != 'dense':
                     continue
                 atom = _int_atom('dense', order).to(torch.float32) / math.sqrt(order)
+                if self.transpose:
+                    atom = atom.t().contiguous()
                 if dtype is not None and atom.dtype != dtype:
                     atom = atom.to(dtype=dtype)
                 self.register_buffer(f'dense_atom_{idx}', atom, persistent=False)
-        if impl == 'fast_triton':
+        if self.impl == 'fast_triton':
             # Zero-padded dense atom and transpose for tl.dot (requires power-of-two >= 16).
             # Stored in float32 and cast to x.dtype in forward to match the reference rounding.
             fp = self._triton_pad_order
@@ -487,9 +499,12 @@ class HadamardRotator(torch.nn.Module):
             self.register_buffer('atomT_pad', pad.t().contiguous(), persistent=False)
 
     def dense_matrix(self, dtype: Optional[torch.dtype] = None) -> Tensor:
-        """Return the full ``n x n`` matrix ``H`` that :meth:`forward` applies
-        (``forward(x) == x @ H.T``) for any ``impl``, built on demand."""
+        """Return the full ``n x n`` matrix ``M`` applied by :meth:`forward`
+        (``forward(x) == x @ M.T``, i.e. ``H`` when ``transpose=False`` and ``H.T`` when
+        ``transpose=True`` so ``x @ M.T == x @ H``)."""
         matrix = build_hadamard_matrix(self.hidden_size)
+        if self.transpose:
+            matrix = matrix.t().contiguous()
         if dtype is not None and matrix.dtype != dtype:
             matrix = matrix.to(dtype=dtype)
         return matrix
@@ -565,5 +580,5 @@ class HadamardRotator(torch.nn.Module):
     def extra_repr(self) -> str:
         return (
             f'hidden_size={self.hidden_size}, impl={self.impl}, '
-            f'plan={self.transform_plan}'
+            f'transpose={self.transpose}, plan={self.transform_plan}'
         )

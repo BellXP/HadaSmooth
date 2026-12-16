@@ -22,7 +22,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ARM="${ARM:-hadasmooth}"
-HADAMARD_IMPL="${HADAMARD_IMPL:-fast_triton}"   # dense | fast | fast_triton (fast_triton requires 1 dense + 1 pow2 atom, e.g. 1280 = 20 x 64)
+HADAMARD_IMPL="${HADAMARD_IMPL:-fast_triton}"   # dense | fast | fast_triton (auto-falls back to fast on pure 2^k, multi-Paley, or dense_order > 64)
 OPTIMIZER="${OPTIMIZER:-dist_muon}"             # official Megatron-LM v0.17.2: dist_muon | muon | adam
 ENABLE_ACT_MONITOR="${ENABLE_ACT_MONITOR:-1}"
 ENABLE_GRAD_MONITOR="${ENABLE_GRAD_MONITOR:-0}"

@@ -259,10 +259,10 @@ class FusedDenseFWHT(torch.autograd.Function):
 
 
 def split_plan_fast_triton(plan: Tuple[Tuple[str, int], ...]) -> Tuple[int, int]:
-    """Validate that a plan is exactly one dense atom + one power-of-two Sylvester atom.
+    """Validate that a plan is one dense atom (order <= 64) + one power-of-two Sylvester atom.
 
     Returns ``(dense_order, syl_order)``.  Raises ``ValueError`` otherwise so callers fail
-    loudly instead of silently taking a slow path.
+    loudly or fall back cleanly instead of spilling CTA registers or running unsupported plans.
     """
     dense = [o for k, o in plan if k == "dense"]
     syl = [o for k, o in plan if k == "sylvester"]
@@ -271,6 +271,10 @@ def split_plan_fast_triton(plan: Tuple[Tuple[str, int], ...]) -> Tuple[int, int]
             f"fast_triton supports plans with exactly one dense and one Sylvester atom, got {plan}"
         )
     f, p = dense[0], syl[0]
+    if f > 64:
+        raise ValueError(
+            f"fast_triton supports dense_order <= 64 to avoid CTA register spilling, got {f} in {plan}"
+        )
     if not _pow2(p) or p < 2:
         raise ValueError(f"Sylvester order must be a power of two >= 2, got {p}")
     return f, p

@@ -11,7 +11,7 @@ This repository is built cleanly on top of official **NVIDIA Megatron-LM `core_r
 
 ## 1. Method Overview (`HadaSmooth`)
 
-In bias-free language models trained with Muon on trunk matrices and AdamW on the LM head, late-layer residual-stream **massive activations** arise from a three-link serial causal chain:
+In language models trained with Muon on trunk matrices and AdamW on the LM head (with or without explicit vocabulary bias), late-layer residual-stream **massive activations** arise from a three-link serial causal chain:
 
 1. **Link 1 (Calibration-deficit injection):** the exact LM-head row-gradient decomposition $G_j = (\bar p_j - f_j)\mu + \operatorname{Cov}_t(r_j, h_t)$ injects a coherent Term A along the token-shared mean $\mu$.
 2. **Link 2 (Head-side $O(d)$ symmetry breaking):** coordinate-wise AdamW on `output_layer.weight` (and trained 1-D `final_layernorm.weight` $\gamma$) breaks rotational equivariance and collapses $\mu$ onto a single head-basis axis.
@@ -22,8 +22,22 @@ In bias-free language models trained with Muon on trunk matrices and AdamW on th
 $$h_{\text{head}} = H h_{\text{res}}, \qquad \ell = W h_{\text{head}}.$$
 
 - **Zero trainable parameters** (`state_dict()` keys unchanged; non-persistent buffers).
-- **Exact zero-overhead inference folding**: fold $W_{\text{infer}} \leftarrow W H$ once at export time so inference is algebraically equivalent to a standard LM head.
-- **Exact Kronecker factorization & fused Triton kernel**: supports powers of two, Paley type I ($q + 1$, prime $q \equiv 3 \pmod 4$), and Kronecker products (e.g., $H_{1280} = H_{20} \otimes H_{64}$ via `--hadamard-transform-impl fast_triton`).
+- **Exact zero-overhead inference folding**: fold $W_{\text{deploy}} \leftarrow W H$ once at export time so inference is algebraically equivalent to a standard LM head.
+- **Exact Kronecker factorization & fused Triton kernel**: supports powers of two, Paley type I ($q + 1$, prime $q \equiv 3 \pmod 4$), and multi-Paley Kronecker products across standard widths `768–8,192` (e.g., $H_{1280} = H_{20} \otimes H_{64}$ via `--hadamard-transform-impl fast_triton`, with automatic fallback to factorized FWHT `'fast'` on pure $2^k$, multi-Paley, or `dense_order > 64` widths).
+
+---
+
+## 1b. Standalone PyTorch / HuggingFace Quickstart (`hadasmooth_torch.py`)
+
+For pure PyTorch or HuggingFace models with **zero Megatron dependency**, [`examples/hadasmooth/hadasmooth_torch.py`](examples/hadasmooth/hadasmooth_torch.py) provides `apply_hadasmooth(model)` (automatically detecting tied vs. untied embeddings and applying `transpose=True` to tied input embeddings before positional addition) and `fold_hadasmooth(model)`:
+
+```python
+from hadasmooth_torch import apply_hadasmooth, fold_hadasmooth
+
+model = apply_hadasmooth(model)   # wraps lm_head (and tied input embedding if tied)
+# ... pretrain or fine-tune as usual ...
+model = fold_hadasmooth(model)    # offline W_deploy <- W @ H; zero runtime overhead
+```
 
 ---
 
@@ -44,7 +58,7 @@ Optional appendix extension (freezes `decoder.final_layernorm.weight` $\gamma \e
 --freeze-final-layernorm
 ```
 
-A full, self-contained official Megatron-LM launch template (supporting `baseline`, `hadasmooth`, `hadasmooth_freezefinaln`, `detach`, `idh`, and `frozenhead_rand`) is provided at [`examples/hadasmooth/train_gpt_hadasmooth.sh`](examples/hadasmooth/train_gpt_hadasmooth.sh):
+A full, self-contained official Megatron-LM launch template (supporting `baseline`, `hadasmooth`, `hadasmooth_freezefinaln`, `detach`, `idh`, and `frozenhead_rand`) is provided at [`examples/hadasmooth/train_gpt_hadasmooth.sh`](examples/hadasmooth/train_gpt_hadasmooth.sh) *(note: the paper's 9B checkpoints used internal 4-stream hyper-connected residuals and MLA modules, whereas `train_gpt_hadasmooth.sh` provides the clean dense/MoE reproduction on official Megatron-LM v0.17.2)*:
 
 ```bash
 DRY_RUN=1 DATA_PATH=/tmp/data TOKENIZER_MODEL=gpt2 ARM=hadasmooth \
@@ -70,8 +84,8 @@ weight_folded = (weight.float() @ H).to(weight.dtype)  # (h @ H.T) @ W.T == h @ 
 | Flag | Default | Description |
 |---|---|---|
 | `--hadamard-lm-head` | `False` | **HadaSmooth**: fixed orthonormal Hadamard rotation between final LayerNorm and LM head (main head, MTP heads, and spec-decode MTP in `GPTModel`). Protected by asymmetric checkpoint basis checks. |
-| `--hadamard-transform-impl` | `dense` | Backend: `dense` ($n \times n$ GEMM), `fast` (FWHT butterflies + tiny Paley GEMMs), or `fast_triton` (fused register-level FWHT + `tl.dot` Triton kernel for 1 dense + 1 power-of-two atom). |
-| `--hadamard-embedding` | `False` | Optional symmetric embedding-side Hadamard rotation in `LanguageModelEmbedding`. |
+| `--hadamard-transform-impl` | `dense` | Backend: `dense` ($n \times n$ GEMM), `fast` (FWHT butterflies + tiny Paley GEMMs), or `fast_triton` (fused register-level FWHT + `tl.dot` Triton kernel for 1 dense atom $\le 64$ + 1 power-of-two atom; automatically falls back to `'fast'` on pure $2^k$, multi-Paley, or `dense_order > 64`). |
+| `--hadamard-embedding` | `False` | Symmetric Dual-Hadamard Tying in `LanguageModelEmbedding`: applies `HadamardRotator(..., transpose=True)` (`x @ H`) strictly on `word_embeddings(input_ids)` before positional/tokentype additions and dropout so tied weights fold into a single $W_{\text{deploy}} = W H$. |
 | `--freeze-final-layernorm` | `False` | Freeze `decoder.final_layernorm.weight` ($\gamma \equiv 1$ from scratch or checkpoint value on resume) via `lr=0`, `wd_mult=0`, and forward-hook restoration under `overlap_param_gather`. |
 
 ### Mechanistic Ablations & Online Monitors (Tier 2)
@@ -100,7 +114,7 @@ This self-contained script also provides a reusable **`RowAdam`** PyTorch optimi
 
 ## 4b. Downstream `lm-evaluation-harness` & PTQ Evaluation
 
-[`examples/hadasmooth/eval_lm_harness.py`](examples/hadasmooth/eval_lm_harness.py) evaluates any pretrained causal LM checkpoint across zero-shot `lm-evaluation-harness` tasks (`lambada_openai`, `arc_challenge`, `hellaswag`, etc.) in `bf16` and end-to-end simulated PTQ modes (`res_int8_pertensor`, `lin_w8a8_pertensor`, `lin_w8a4_pertoken`, `lin_fp8_pertensor`, `lin_mxfp8_g32`), with exact offline weight folding (`--fold-hadamard`, plus `--tied-embeddings` for Symmetric Dual-Hadamard Tying):
+[`examples/hadasmooth/eval_lm_harness.py`](examples/hadasmooth/eval_lm_harness.py) evaluates any pretrained causal LM checkpoint across zero-shot `lm-evaluation-harness` tasks (`lambada_openai`, `arc_challenge`, `hellaswag`, etc.) in `bf16` and end-to-end simulated PTQ modes (`res_int8_pertensor`, `lin_w8a8_pertensor`, `lin_w8a8_pertensor_static`, `lin_w8a8_pertensor_had`, `lin_w8a4_pertoken`, `lin_fp8_pertensor`, `all_fp8_pertensor`, `lin_mxfp8_g32`), quantizing all trunk linears and `lm_head` while keeping input embeddings and MoE router gates in bf16, with exact offline weight folding (`--fold-hadamard`, `--tied-embeddings`) and optional `--online-hadamard` / `--static-calib-seqs`:
 
 ```bash
 # Verify Kronecker Hadamard folding (untied & tied) and PTQ hooks on CPU:
@@ -118,11 +132,11 @@ python3 examples/hadasmooth/eval_lm_harness.py \
 
 ## 5. Reproducing Paper Figures
 
-All 4 publication figures from the paper can be regenerated directly from the bundled JSON metrics (with programmatic zero-overlap bounding-box verification):
+All 6 publication figures from the paper (`fig_mechanism_schematic`, `fig_9b_overview`, `fig_9b_monitor`, `fig_9b_depth`, `fig_9b_ptq`, and `fig_appendix_freeze_gamma`) can be regenerated directly from the bundled JSON metrics (with programmatic zero-overlap bounding-box verification):
 
 ```bash
-python3 examples/hadasmooth/analysis/plot_3arm_16k.py
-python3 examples/hadasmooth/analysis/plot_idh_schematic.py
+python3 examples/hadasmooth/analysis/plot_paper_schematic.py
+python3 examples/hadasmooth/analysis/plot_paper_curves.py
 ```
 
 Figures are written to `examples/hadasmooth/analysis/figs/` (override with `HADASMOOTH_FIG_DIR=/path/to/out`).
@@ -134,6 +148,7 @@ Figures are written to `examples/hadasmooth/analysis/figs/` (override with `HADA
 ```bash
 PYTHONPATH=. pytest -o addopts="" --noconftest \
   tests/unit_tests/test_hadamard_transform.py \
+  tests/unit_tests/test_hadasmooth_torch.py \
   tests/unit_tests/transformer/test_hadamard_model_integration.py \
   tests/unit_tests/transformer/test_hadamard_triton.py \
   tests/unit_tests/tensor_parallel/test_linear_frozen_weight.py \

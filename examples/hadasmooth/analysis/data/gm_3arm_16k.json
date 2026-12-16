@@ -8054,6 +8054,7 @@
     }
   },
   "compat_check_vs_1208": {
+    "reference": "gm_vs_lmdetach_2026-12-08_16k.json",
     "n_overlapping_cells": 1104,
     "max_abs_err": 0.0,
     "worst": null

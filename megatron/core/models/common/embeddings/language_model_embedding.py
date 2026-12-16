@@ -86,12 +86,15 @@ class LanguageModelEmbedding(MegatronModule):
         # Embeddings dropout
         self.embedding_dropout = torch.nn.Dropout(self.config.hidden_dropout)
 
-        # Optional fixed orthonormal Hadamard rotation applied to the embedding output.
+        # Optional fixed orthonormal Hadamard rotation applied to word embeddings before
+        # positional/tokentype addition and dropout. Uses transpose=True (x @ H) so tied
+        # weights (E = W) admit exact single-matrix folding W_deploy = W @ H.
         self.hadamard_rotator = (
             HadamardRotator(
                 self.config.hidden_size,
                 dtype=self.config.params_dtype,
                 impl=getattr(self.config, 'hadamard_transform_impl', 'dense'),
+                transpose=True,
             )
             if getattr(self.config, 'hadamard_embedding', False)
             else None
@@ -121,6 +124,8 @@ class LanguageModelEmbedding(MegatronModule):
             Tensor: The output embeddings
         """
         word_embeddings = self.word_embeddings(input_ids)
+        if self.hadamard_rotator is not None:
+            word_embeddings = self.hadamard_rotator(word_embeddings)
         if self.add_position_embedding:
             position_embeddings = self.position_embeddings(position_ids)
             embeddings = word_embeddings + position_embeddings
@@ -163,6 +168,4 @@ class LanguageModelEmbedding(MegatronModule):
         else:
             embeddings = self.embedding_dropout(embeddings)
 
-        if self.hadamard_rotator is not None:
-            embeddings = self.hadamard_rotator(embeddings)
         return embeddings

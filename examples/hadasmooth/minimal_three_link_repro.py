@@ -24,11 +24,17 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
+import sys
 from typing import Dict, Iterable, Optional
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 
 def build_sylvester_hadamard(n: int, dtype: torch.dtype = torch.float32, device=None) -> torch.Tensor:
@@ -43,13 +49,18 @@ def build_sylvester_hadamard(n: int, dtype: torch.dtype = torch.float32, device=
 
 
 def get_hadamard_matrix(n: int, dtype: torch.dtype = torch.float32, device=None) -> torch.Tensor:
-    """Return exact normalized Hadamard matrix H of order n (Paley-I x Sylvester if Megatron is present)."""
+    """Return exact normalized Hadamard matrix H of order n (Megatron -> hadasmooth_torch DP -> Sylvester)."""
     try:
         from megatron.core.transformer.hadamard import build_hadamard_matrix
 
         return build_hadamard_matrix(n, dtype=dtype).to(device=device)
     except Exception:
-        return build_sylvester_hadamard(n, dtype=dtype, device=device)
+        try:
+            from hadasmooth_torch import build_hadamard_matrix
+
+            return build_hadamard_matrix(n, dtype=dtype, device=device)
+        except Exception:
+            return build_sylvester_hadamard(n, dtype=dtype, device=device)
 
 
 def fold_hadasmooth_weight(weight: torch.Tensor, hadamard_matrix: torch.Tensor) -> torch.Tensor:
