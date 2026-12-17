@@ -466,7 +466,7 @@ def atomic_savefig(fig: plt.Figure, stem: str) -> list[str]:
 def plot_fig2_overview(g3: dict) -> list[str]:
     xs = np.array(g3["xs"], dtype=float) / 1000.0
     mk_idx = _clean_marker_indices(xs, (0, 2, 4, 6, 8, 10, 12, 14, 16))
-    fig, axes = plt.subplots(1, 3, figsize=(7.20, 2.50))
+    fig, axes = plt.subplots(1, 3, figsize=(6.75, 2.08))
     fig.subplots_adjust(left=0.095, right=0.988, top=0.76, bottom=0.20, wspace=0.35)
 
     handles = [
@@ -560,7 +560,7 @@ def plot_fig3_monitor(g3: dict, probe2x2: dict) -> list[str]:
     xs = np.array(g3["xs"], dtype=float) / 1000.0
     mk_idx = _clean_marker_indices(xs, (0, 2, 4, 6, 8, 10, 12, 14, 16))
     mk_push = _clean_marker_indices(xs, (2, 4, 6, 8, 10, 12, 14, 16))
-    fig, axes = plt.subplots(1, 3, figsize=(7.20, 2.52))
+    fig, axes = plt.subplots(1, 3, figsize=(6.75, 2.10))
     fig.subplots_adjust(left=0.095, right=0.988, top=0.76, bottom=0.20, wspace=0.36)
 
     arm_handles = [
@@ -648,7 +648,7 @@ def plot_fig3_monitor(g3: dict, probe2x2: dict) -> list[str]:
 
 # ---------------- Figure 4 (1x2): Depth Localization Across Layers 1-24 ----------------
 def plot_fig4_depth(probe2x2: dict) -> list[str]:
-    fig, axes = plt.subplots(1, 2, figsize=(7.20, 2.48))
+    fig, axes = plt.subplots(1, 2, figsize=(6.75, 2.00))
     fig.subplots_adjust(left=0.092, right=0.988, top=0.76, bottom=0.20, wspace=0.28)
 
     handles = [
@@ -734,7 +734,7 @@ def _avg3_v(variants: dict, lmeval_arms: dict, variant: str, mode: str) -> float
 
 def plot_fig5_ptq(ptq_supp: dict, lmeval_arms: dict, lmeval_supp: dict) -> list[str]:
     from matplotlib.patches import Patch
-    fig, axes = plt.subplots(1, 2, figsize=(7.20, 2.74))
+    fig, axes = plt.subplots(1, 2, figsize=(6.75, 2.22))
     fig.subplots_adjust(left=0.088, right=0.988, top=0.72, bottom=0.19, wspace=0.27)
 
     C_BSQ = "#D97706"      # Base + SQ (Tier A)
@@ -830,7 +830,7 @@ def plot_fig5_ptq(ptq_supp: dict, lmeval_arms: dict, lmeval_supp: dict) -> list[
 
 # ---------------- Figure 6 (Appendix, 1x3): Symmetric 9B 2x2 Factorial at 16k ----------------
 def plot_fig6_2x2_16k(probe2x2: dict) -> list[str]:
-    fig, axes = plt.subplots(1, 3, figsize=(7.20, 2.48))
+    fig, axes = plt.subplots(1, 3, figsize=(6.75, 2.12))
     fig.subplots_adjust(left=0.090, right=0.988, top=0.84, bottom=0.23, wspace=0.36)
 
     arms = ["baseline_16k", "freeze_16k", "hadasmooth_16k", "freeze_hadasmooth_16k"]

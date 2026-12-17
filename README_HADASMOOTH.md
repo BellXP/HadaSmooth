@@ -132,7 +132,7 @@ python3 examples/hadasmooth/eval_lm_harness.py \
 
 ## 5. Reproducing Paper Figures
 
-All 6 publication figures from the paper (`fig_mechanism_schematic`, `fig_9b_overview`, `fig_9b_monitor`, `fig_9b_depth`, `fig_9b_ptq`, and `fig_appendix_freeze_gamma`) can be regenerated directly from the bundled JSON metrics (with programmatic zero-overlap bounding-box verification):
+All 6 publication figures from the paper (`fig_mechanism_schematic`, `fig_9b_overview`, `fig_9b_monitor`, `fig_9b_depth`, `fig_9b_ptq`, and `fig_appendix_freeze_gamma`) can be regenerated at native `6.75in` two-column paper scale directly from the bundled JSON metrics in `examples/hadasmooth/analysis/data/` (including real-hardware NVIDIA L20X CUTLASS INT8 + Triton Hadamard measurements in `bench_9b_int8_latency.json`, with programmatic zero-overlap bounding-box verification):
 
 ```bash
 python3 examples/hadasmooth/analysis/plot_paper_schematic.py

@@ -1,0 +1,274 @@
+{
+  "meta": {
+    "excl": true,
+    "pre_nvidia_smi": [
+      "0, NVIDIA L20X, 4 MiB, 0 %, 76.43 W",
+      "1, NVIDIA L20X, 0 MiB, 0 %, 75.36 W",
+      "2, NVIDIA L20X, 0 MiB, 0 %, 75.63 W",
+      "3, NVIDIA L20X, 0 MiB, 0 %, 76.15 W",
+      "4, NVIDIA L20X, 0 MiB, 0 %, 74.15 W",
+      "5, NVIDIA L20X, 0 MiB, 0 %, 76.41 W",
+      "6, NVIDIA L20X, 0 MiB, 0 %, 78.07 W",
+      "7, NVIDIA L20X, 0 MiB, 0 %, 77.04 W"
+    ],
+    "post_nvidia_smi": [
+      "0, NVIDIA L20X, 14547 MiB, 57 %, 243.58 W",
+      "1, NVIDIA L20X, 4 MiB, 0 %, 75.61 W",
+      "2, NVIDIA L20X, 4058 MiB, 0 %, 114.60 W",
+      "3, NVIDIA L20X, 4 MiB, 0 %, 76.32 W",
+      "4, NVIDIA L20X, 4058 MiB, 0 %, 113.74 W",
+      "5, NVIDIA L20X, 0 MiB, 0 %, 76.53 W",
+      "6, NVIDIA L20X, 0 MiB, 0 %, 78.11 W",
+      "7, NVIDIA L20X, 0 MiB, 0 %, 77.07 W"
+    ],
+    "gpu": "NVIDIA L20X",
+    "torch": "2.11.0+cu128",
+    "triton": "3.6.0",
+    "warmup": 25,
+    "iters": 100,
+    "num_layers": 24,
+    "hidden_size": 1280,
+    "num_experts": 128,
+    "topk": 8,
+    "vocab": 129280,
+    "decode_kv_ctx": 2048,
+    "hadamard_plans": {
+      "384": {
+        "impl": "fast_triton",
+        "plan": [
+          [
+            "dense",
+            12
+          ],
+          [
+            "sylvester",
+            32
+          ]
+        ]
+      },
+      "512": {
+        "impl": "fast",
+        "plan": [
+          [
+            "sylvester",
+            512
+          ]
+        ]
+      },
+      "640": {
+        "impl": "fast_triton",
+        "plan": [
+          [
+            "dense",
+            20
+          ],
+          [
+            "sylvester",
+            32
+          ]
+        ]
+      },
+      "1280": {
+        "impl": "fast_triton",
+        "plan": [
+          [
+            "dense",
+            20
+          ],
+          [
+            "sylvester",
+            64
+          ]
+        ]
+      },
+      "4096": {
+        "impl": "fast",
+        "plan": [
+          [
+            "sylvester",
+            4096
+          ]
+        ]
+      },
+      "6400": {
+        "impl": "fast",
+        "plan": [
+          [
+            "dense",
+            20
+          ],
+          [
+            "dense",
+            20
+          ],
+          [
+            "sylvester",
+            16
+          ]
+        ]
+      }
+    }
+  },
+  "micro_d1280": {
+    "N_4096": {
+      "N": 4096,
+      "triton_H_fwd_ms": 0.06948800012469292,
+      "triton_H_fwd_iqr_ms": 0.003040000796318054,
+      "dense_Q_fwd_ms": 0.03488000109791756,
+      "dense_Q_fwd_iqr_ms": 0.0004479996860027313,
+      "fwd_speedup_x": 0.5019571873607969,
+      "triton_H_fwdbwd_ms": 0.16788800060749054,
+      "triton_H_fwdbwd_iqr_ms": 0.004319995641708374,
+      "dense_Q_fwdbwd_ms": 0.0950080007314682,
+      "dense_Q_fwdbwd_iqr_ms": 0.002047993242740631,
+      "fwdbwd_speedup_x": 0.5659010792176251
+    },
+    "N_32768": {
+      "N": 32768,
+      "triton_H_fwd_ms": 0.13331199437379837,
+      "triton_H_fwd_iqr_ms": 0.002240002155303955,
+      "dense_Q_fwd_ms": 0.16276799887418747,
+      "dense_Q_fwd_iqr_ms": 0.0007359981536865234,
+      "fwd_speedup_x": 1.2209553959398156,
+      "triton_H_fwdbwd_ms": 0.25649599730968475,
+      "triton_H_fwdbwd_iqr_ms": 0.0025599896907806396,
+      "dense_Q_fwdbwd_ms": 0.4548320025205612,
+      "dense_Q_fwdbwd_iqr_ms": 0.004096001386642456,
+      "fwdbwd_speedup_x": 1.7732518530159056
+    }
+  },
+  "full_forward_24L": {
+    "N_1": {
+      "N": 1,
+      "regime": "decode",
+      "folded": {
+        "median_ms": 66.12145614624023,
+        "iqr_ms": 0.4371185302734375,
+        "tok_per_s": 15.123683873330148,
+        "overhead_pct_vs_folded": 0.0
+      },
+      "fc2_online_h": {
+        "median_ms": 72.58627319335938,
+        "iqr_ms": 0.520477294921875,
+        "tok_per_s": 13.776709507266533,
+        "overhead_pct_vs_folded": 9.777184931954558
+      },
+      "full_online_h": {
+        "median_ms": 101.13496017456055,
+        "iqr_ms": 0.3415374755859375,
+        "tok_per_s": 9.887777661394084,
+        "overhead_pct_vs_folded": 52.95331662218881
+      }
+    },
+    "N_16": {
+      "N": 16,
+      "regime": "decode",
+      "folded": {
+        "median_ms": 172.78438568115234,
+        "iqr_ms": 1.5296630859375,
+        "tok_per_s": 92.60096007474657,
+        "overhead_pct_vs_folded": 0.0
+      },
+      "fc2_online_h": {
+        "median_ms": 180.61016082763672,
+        "iqr_ms": 1.7005462646484375,
+        "tok_per_s": 88.58859283819264,
+        "overhead_pct_vs_folded": 4.529214324334647
+      },
+      "full_online_h": {
+        "median_ms": 205.16297912597656,
+        "iqr_ms": 2.0424652099609375,
+        "tok_per_s": 77.98677942854151,
+        "overhead_pct_vs_folded": 18.739305242878864
+      }
+    },
+    "N_64": {
+      "N": 64,
+      "regime": "decode",
+      "folded": {
+        "median_ms": 241.45340728759766,
+        "iqr_ms": 1.720611572265625,
+        "tok_per_s": 265.0614904090748,
+        "overhead_pct_vs_folded": 0.0
+      },
+      "fc2_online_h": {
+        "median_ms": 249.37430572509766,
+        "iqr_ms": 1.6222991943359375,
+        "tok_per_s": 256.6423185175764,
+        "overhead_pct_vs_folded": 3.2805080394104094
+      },
+      "full_online_h": {
+        "median_ms": 275.58628845214844,
+        "iqr_ms": 1.7740478515625,
+        "tok_per_s": 232.23216350661318,
+        "overhead_pct_vs_folded": 14.13642555223698
+      }
+    },
+    "N_512": {
+      "N": 512,
+      "regime": "prefill",
+      "folded": {
+        "median_ms": 331.63360595703125,
+        "iqr_ms": 1.661041259765625,
+        "tok_per_s": 1543.872486994995,
+        "overhead_pct_vs_folded": 0.0
+      },
+      "fc2_online_h": {
+        "median_ms": 341.1612548828125,
+        "iqr_ms": 1.790771484375,
+        "tok_per_s": 1500.756585550343,
+        "overhead_pct_vs_folded": 2.872944344191619
+      },
+      "full_online_h": {
+        "median_ms": 359.2043151855469,
+        "iqr_ms": 1.755462646484375,
+        "tok_per_s": 1425.3726315496142,
+        "overhead_pct_vs_folded": 8.313605356414898
+      }
+    },
+    "N_2048": {
+      "N": 2048,
+      "regime": "prefill",
+      "folded": {
+        "median_ms": 381.5986022949219,
+        "iqr_ms": 1.697998046875,
+        "tok_per_s": 5366.895967866216,
+        "overhead_pct_vs_folded": 0.0
+      },
+      "fc2_online_h": {
+        "median_ms": 397.8925476074219,
+        "iqr_ms": 1.61468505859375,
+        "tok_per_s": 5147.118266765444,
+        "overhead_pct_vs_folded": 4.269917451088324
+      },
+      "full_online_h": {
+        "median_ms": 431.38262939453125,
+        "iqr_ms": 2.391387939453125,
+        "tok_per_s": 4747.525422788763,
+        "overhead_pct_vs_folded": 13.046176479738085
+      }
+    },
+    "N_4096": {
+      "N": 4096,
+      "regime": "prefill",
+      "folded": {
+        "median_ms": 450.08251953125,
+        "iqr_ms": 2.3218994140625,
+        "tok_per_s": 9100.553392444312,
+        "overhead_pct_vs_folded": 0.0
+      },
+      "fc2_online_h": {
+        "median_ms": 457.66065979003906,
+        "iqr_ms": 1.228973388671875,
+        "tok_per_s": 8949.862550736001,
+        "overhead_pct_vs_folded": 1.6837224130991604
+      },
+      "full_online_h": {
+        "median_ms": 483.50999450683594,
+        "iqr_ms": 3.97222900390625,
+        "tok_per_s": 8471.386417105572,
+        "overhead_pct_vs_folded": 7.426965839597557
+      }
+    }
+  }
+}

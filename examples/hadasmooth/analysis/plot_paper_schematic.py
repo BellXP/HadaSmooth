@@ -365,7 +365,7 @@ def add_spectrum_node(
     xc = x0 + w / 2.0
     t_top = ax.text(xc, 3.49, title, fontsize=6.9, fontweight="bold", color=title_col,
                     ha="center", va="center", zorder=5)
-    t_bot = ax.text(xc, 1.62, bottom_line, fontsize=5.65, color=DARK,
+    t_bot = ax.text(xc, 1.62, bottom_line, fontsize=5.95, color=DARK,
                     ha="center", va="center", zorder=5)
     kids = [t_top, t_bot]
 
@@ -531,7 +531,7 @@ def build_figure(g3: dict, data: dict) -> list[str]:
         if step >= 3000
     )
 
-    fig, axes = plt.subplots(3, 1, figsize=(7.20, 4.85))
+    fig, axes = plt.subplots(3, 1, figsize=(6.75, 4.10))
     fig.subplots_adjust(left=0.005, right=0.995, top=0.992, bottom=0.008, hspace=0.06)
 
     node_records: list = []
@@ -547,7 +547,7 @@ def build_figure(g3: dict, data: dict) -> list[str]:
     setup_swimlane(ax, "(a) Baseline", "All Three Links Intact (Closed Feedback Loop)", BLACK, draw_bottom_rule=True)
     add_spectrum_node(
         ax, 0.36, 4.86, r"Residual Stream $\mathrm{h}_{\mathrm{res}}$",
-        f"L24 top-1 = {gm_top1:.3f}  ·  max = {gm_max:.1f}",
+        f"L24 top-1 = {gm_top1:.3f} · max = {gm_max:.1f}",
         h_spike, [C_MUTE] * 4 + [C_SPIKE] + [C_MUTE] * 4,
         spike_idx=4, spike_label=f"ch {gm_idx}",
         fc="#F8FAFC", ec="#6B7280", title_col=BLACK,
@@ -597,7 +597,7 @@ def build_figure(g3: dict, data: dict) -> list[str]:
     setup_swimlane(ax, "(b) Mean-Detached", "Link-1 Cut (Term A Removed from Head Gradient)", C_DET, draw_bottom_rule=True)
     add_spectrum_node(
         ax, 0.36, 4.86, r"Residual Stream $\mathrm{h}_{\mathrm{res}}$",
-        f"L24 top-1 = {dt_top1:.4f}  ·  max = {dt_max:.1f}",
+        f"L24 top-1 = {dt_top1:.4f} · max = {dt_max:.1f}",
         h_flat, [C_DET_BAR] * 9, spike_idx=None, spike_label=None,
         fc="#FFFFFF", ec=C_DET, title_col=C_DET,
         node_records=node_records, bar_records=bar_records, tag="B.res",
@@ -652,43 +652,43 @@ def build_figure(g3: dict, data: dict) -> list[str]:
     ax = axes[2]
     setup_swimlane(ax, "(c) HadaSmooth (Ours)", "Link-3 Cut — Fixed Hadamard Rotation H Decouples Bases", C_HAD, draw_bottom_rule=False, is_ours=True)
     add_spectrum_node(
-        ax, 0.36, 4.64, r"Residual Stream $\mathrm{h}_{\mathrm{res}}$",
+        ax, 0.36, 4.86, r"Residual Stream $\mathrm{h}_{\mathrm{res}}$",
         f"L24 top-1 = {hd_top1:.4f} · max = {hd_max:.1f}",
         h_flat, [C_HAD_BAR] * 9, spike_idx=None, spike_label=None,
         fc="#FFFFFF", ec=C_HAD, title_col=C_HAD,
         node_records=node_records, bar_records=bar_records, tag="C.res",
     )
-    op_h = rrect(ax, 5.74, 2.05, 0.88, 0.96, r_pt=3.6, facecolor="#D9EAFC", edgecolor=C_HAD, linewidth=1.45, zorder=3)
-    th_txt = ax.text(6.18, 2.53, "H", fontsize=7.6, fontweight="bold", color=C_HAD, ha="center", va="center", zorder=5)
+    op_h = rrect(ax, 5.78, 2.05, 0.82, 0.96, r_pt=3.6, facecolor="#D9EAFC", edgecolor=C_HAD, linewidth=1.45, zorder=3)
+    th_txt = ax.text(6.19, 2.53, "H", fontsize=7.6, fontweight="bold", color=C_HAD, ha="center", va="center", zorder=5)
     node_records.append(("C.opH", op_h, [th_txt]))
-    draw_rail(ax, [(5.08, 2.53), (5.66, 2.53)], C_HAD, "-", rail_segments, "C.mid1", head_len_pt=3.5, head_w_pt=3.9)
-    draw_rail(ax, [(6.70, 2.53), (7.28, 2.53)], C_HAD, "-", rail_segments, "C.mid2", head_len_pt=3.5, head_w_pt=3.9)
+    draw_rail(ax, [(5.28, 2.53), (5.72, 2.53)], C_HAD, "-", rail_segments, "C.mid1", head_len_pt=3.3, head_w_pt=3.7)
+    draw_rail(ax, [(6.66, 2.53), (7.10, 2.53)], C_HAD, "-", rail_segments, "C.mid2", head_len_pt=3.3, head_w_pt=3.7)
     add_spectrum_node(
-        ax, 7.36, 4.38, r"Head Basis H$\mathrm{h}_{\mathrm{res}}$",
+        ax, 7.16, 4.66, r"Head Basis H$\mathrm{h}_{\mathrm{res}}$",
         rf"Head $\mathrm{{L}}_1$ = {hd_hb:.4f} ({split_x:.1f}×)",
         h_spike, [C_MUTE] * 4 + [C_HAD_HI] + [C_MUTE] * 4,
         spike_idx=4, spike_label=f"ch {hd_idx}",
         fc="#FFFFFF", ec=C_HAD, title_col=C_HAD,
         node_records=node_records, bar_records=bar_records, tag="C.hbasis",
     )
-    draw_rail(ax, [(11.82, 2.53), (12.44, 2.53)], C_HAD, "-", rail_segments, "C.mid3", head_len_pt=3.5, head_w_pt=3.9)
+    draw_rail(ax, [(11.88, 2.53), (12.34, 2.53)], C_HAD, "-", rail_segments, "C.mid3", head_len_pt=3.3, head_w_pt=3.7)
     add_lm_head_node(
-        ax, 12.52, 5.06, vocab_sz,
+        ax, 12.40, 5.18, vocab_sz,
         f"Unseen = {sci_upright(hd_pnev)} (matched)",
         aligned=True, fc="#FFFFFF", ec=C_HAD, title_col=C_HAD,
         node_records=node_records, bar_records=bar_records, tag="C.head",
     )
-    draw_rail(ax, [(9.55, 3.96), (9.55, 4.30), (15.05, 4.30), (15.05, 3.96)], C_HAD, "-", rail_segments, "C.top")
+    draw_rail(ax, [(9.49, 3.96), (9.49, 4.30), (14.99, 4.30), (14.99, 3.96)], C_HAD, "-", rail_segments, "C.top")
     ax.text(
-        12.30, 4.66,
+        12.24, 4.66,
         "Term A intact after H (confined to head basis)",
         fontsize=6.2, fontweight="bold", color=C_HAD, ha="center", va="center",
     )
-    op_ht = rrect(ax, 5.70, 0.38, 0.96, 0.80, r_pt=3.4, facecolor="#D9EAFC", edgecolor=C_HAD, linewidth=1.40, zorder=4)
-    tht = ax.text(6.18, 0.78, r"H$^{\mathrm{T}}$", fontsize=6.6, fontweight="bold", color=C_HAD, ha="center", va="center", zorder=6)
+    op_ht = rrect(ax, 5.74, 0.38, 0.90, 0.80, r_pt=3.4, facecolor="#D9EAFC", edgecolor=C_HAD, linewidth=1.40, zorder=4)
+    tht = ax.text(6.19, 0.78, r"H$^{\mathrm{T}}$", fontsize=6.6, fontweight="bold", color=C_HAD, ha="center", va="center", zorder=6)
     node_records.append(("C.opHT", op_ht, [tht]))
-    draw_rail(ax, [(15.05, 1.12), (15.05, 0.78), (6.74, 0.78)], C_HAD, "-", rail_segments, "C.botR")
-    draw_rail(ax, [(5.62, 0.78), (2.68, 0.78), (2.68, 1.12)], C_HAD, "-", rail_segments, "C.botL")
+    draw_rail(ax, [(14.99, 1.12), (14.99, 0.78), (6.72, 0.78)], C_HAD, "-", rail_segments, "C.botR")
+    draw_rail(ax, [(5.66, 0.78), (2.79, 0.78), (2.79, 1.12)], C_HAD, "-", rail_segments, "C.botL")
     ax.text(
         12.32, 0.36,
         rf"H$^{{\mathrm{{T}}}}$ decoheres return push ({pp_hd:+.4f} / {pn_hd:+.4f}, freq. {hd_freq_lo:.0f}–{hd_freq_hi:.0f}%)",
