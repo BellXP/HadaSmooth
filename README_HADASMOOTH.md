@@ -2,7 +2,8 @@
 
 Official reproduction codebase for:
 
-> **Incoherent Feedback: Eliminating Residual-Stream Massive Activations via LM-Head Hadamard Rotation**
+> **Incoherent Feedback: Eliminating Residual-Stream Massive Activations in Orthogonalized Pretraining**
+> Paper: [arXiv:2612.31016](https://arxiv.org/abs/2612.31016)
 > Repository: <https://github.com/BellXP/HadaSmooth>
 
 This repository is built cleanly on top of official **NVIDIA Megatron-LM `core_r0.17.0` (`v0.17.2`, commit `963bf3921`)**, adding only the modules required for **HadaSmooth**, the paper's three-link causal ablations, online gradient/channel monitors, a standalone PyTorch three-link reproduction (`HadaSmooth` + `RowAdam`), and publication figure scripts.
@@ -170,3 +171,17 @@ PYTHONPATH=. pytest -o addopts="" --noconftest \
 - `megatron/core/transformer/activation_monitor.py` — Read-only per-layer channel-concentration monitor
 - `megatron/training/{arguments,checkpointing,training}.py` — CLI flags, asymmetric/symmetric checkpoint guards, `--freeze-final-layernorm`, and `--freeze-lm-head`
 - `examples/hadasmooth/` — Standalone PyTorch three-link + `RowAdam` repro, Megatron launch template, and paper figure scripts
+
+---
+
+## 8. Citation
+
+```bibtex
+@article{xu2026incoherent,
+  title={Incoherent Feedback: Eliminating Residual-Stream Massive Activations in Orthogonalized Pretraining},
+  author={Xu, Peng and Sun, Jiacheng},
+  journal={arXiv preprint arXiv:2612.31016},
+  year={2026},
+  url={https://arxiv.org/abs/2612.31016}
+}
+```
