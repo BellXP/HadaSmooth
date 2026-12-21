@@ -1,4 +1,4 @@
-> **HadaSmooth / Incoherent Feedback Release** ([arXiv:2612.31016](https://arxiv.org/abs/2612.31016)) — Built on official NVIDIA Megatron-LM `core_r0.17.0` (`v0.17.2`, commit `963bf3921`). See **[README_HADASMOOTH.md](README_HADASMOOTH.md)** for method overview, CLI flags, standalone PyTorch `RowAdam` + `HadaSmooth` reproduction, paper figure scripts, and tests.
+> **HadaSmooth / Incoherent Feedback Release** ([arXiv:2612.31016](https://arxiv.org/abs/2612.31016) | [Checkpoints (3-arm 9B MoE)](https://huggingface.co/BellXP/HadaSmooth)) — Built on official NVIDIA Megatron-LM `core_r0.17.0` (`v0.17.2`, commit `963bf3921`). See **[README_HADASMOOTH.md](README_HADASMOOTH.md)** for method overview, CLI flags, standalone PyTorch `RowAdam` + `HadaSmooth` reproduction, paper figure scripts, and tests.
 
 <div align="center">
 
