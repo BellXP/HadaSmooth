@@ -15,7 +15,7 @@ This repository is built cleanly on top of official **NVIDIA Megatron-LM `core_r
 
 In language models trained with Muon on trunk matrices and AdamW on the LM head (with or without explicit vocabulary bias), late-layer residual-stream **massive activations** arise from a three-link serial causal chain:
 
-1. **Link 1 (Calibration-deficit injection):** the exact LM-head row-gradient decomposition `G`<sub>`j`</sub> `= (p̄`<sub>`j`</sub> `− f`<sub>`j`</sub>`) μ + Cov`<sub>`t`</sub>`(r`<sub>`j`</sub>`, h`<sub>`t`</sub>`)` injects a coherent Term A along the token-shared mean `μ`.
+1. **Link 1 (Calibration-deficit injection):** the exact LM-head row-gradient decomposition G<sub>j</sub> = (p̄<sub>j</sub> − f<sub>j</sub>) μ + Cov<sub>t</sub>(r<sub>j</sub>, h<sub>t</sub>) injects a coherent Term A along the token-shared mean μ.
 2. **Link 2 (Head-side `O(d)` symmetry breaking):** coordinate-wise AdamW on `output_layer.weight` (and trained 1-D `final_layernorm.weight` `γ`) breaks rotational equivariance and collapses `μ` onto a single head-basis axis.
 3. **Link 3 (Basis alignment):** because the head and residual stream share the same coordinate basis, head-to-trunk feedback writes that axis back into the residual stream.
 
@@ -26,8 +26,8 @@ h_{\mathrm{head}} = H h_{\mathrm{res}}, \qquad \ell = W h_{\mathrm{head}}.
 ```
 
 - **Zero trainable parameters** (`state_dict()` keys unchanged; non-persistent buffers).
-- **Exact zero-overhead inference folding**: fold `W`<sub>`deploy`</sub> `← W H` once at export time so inference is algebraically equivalent to a standard LM head.
-- **Exact Kronecker factorization & fused Triton kernel**: supports powers of two, Paley type I (`q + 1`, prime `q ≡ 3 (mod 4)`), and multi-Paley Kronecker products across standard widths `768–8,192` (e.g., `H`<sub>`1280`</sub> `= H`<sub>`20`</sub> `⊗ H`<sub>`64`</sub> via `--hadamard-transform-impl fast_triton`, with automatic fallback to factorized FWHT `'fast'` on pure `2`<sup>`k`</sup>, multi-Paley, or `dense_order > 64` widths).
+- **Exact zero-overhead inference folding**: fold W<sub>deploy</sub> ← W H once at export time so inference is algebraically equivalent to a standard LM head.
+- **Exact Kronecker factorization & fused Triton kernel**: supports powers of two, Paley type I (`q + 1`, prime `q ≡ 3 (mod 4)`), and multi-Paley Kronecker products across standard widths `768–8,192` (e.g., H<sub>1280</sub> = H<sub>20</sub> ⊗ H<sub>64</sub> via `--hadamard-transform-impl fast_triton`, with automatic fallback to factorized FWHT `'fast'` on pure 2<sup>k</sup>, multi-Paley, or `dense_order > 64` widths).
 
 ---
 
@@ -88,8 +88,8 @@ weight_folded = (weight.float() @ H).to(weight.dtype)  # (h @ H.T) @ W.T == h @ 
 | Flag | Default | Description |
 |---|---|---|
 | `--hadamard-lm-head` | `False` | **HadaSmooth**: fixed orthonormal Hadamard rotation between final LayerNorm and LM head (main head, MTP heads, and spec-decode MTP in `GPTModel`). Protected by asymmetric checkpoint basis checks. |
-| `--hadamard-transform-impl` | `dense` | Backend: `dense` (`n × n` GEMM), `fast` (FWHT butterflies + tiny Paley GEMMs), or `fast_triton` (fused register-level FWHT + `tl.dot` Triton kernel for 1 dense atom `≤ 64` + 1 power-of-two atom; automatically falls back to `'fast'` on pure `2`<sup>`k`</sup>, multi-Paley, or `dense_order > 64`). |
-| `--hadamard-embedding` | `False` | Symmetric Dual-Hadamard Tying in `LanguageModelEmbedding`: applies `HadamardRotator(..., transpose=True)` (`x @ H`) strictly on `word_embeddings(input_ids)` before positional/tokentype additions and dropout so tied weights fold into a single `W`<sub>`deploy`</sub> `= W H`. |
+| `--hadamard-transform-impl` | `dense` | Backend: `dense` (`n × n` GEMM), `fast` (FWHT butterflies + tiny Paley GEMMs), or `fast_triton` (fused register-level FWHT + `tl.dot` Triton kernel for 1 dense atom `≤ 64` + 1 power-of-two atom; automatically falls back to `'fast'` on pure 2<sup>k</sup>, multi-Paley, or `dense_order > 64`). |
+| `--hadamard-embedding` | `False` | Symmetric Dual-Hadamard Tying in `LanguageModelEmbedding`: applies `HadamardRotator(..., transpose=True)` (`x @ H`) strictly on `word_embeddings(input_ids)` before positional/tokentype additions and dropout so tied weights fold into a single W<sub>deploy</sub> = W H. |
 | `--freeze-final-layernorm` | `False` | Freeze `decoder.final_layernorm.weight` (`γ ≡ 1` from scratch or checkpoint value on resume) via `lr=0`, `wd_mult=0`, and forward-hook restoration under `overlap_param_gather`. |
 
 ### Mechanistic Ablations & Online Monitors (Tier 2)
@@ -112,7 +112,7 @@ To verify the three-link causal framework in a few seconds on a single GPU (or C
 python3 examples/hadasmooth/minimal_three_link_repro.py --steps 400 --d 128 --vocab 1024
 ```
 
-This self-contained script also provides a reusable **`RowAdam`** PyTorch optimizer (strictly `O(d)`-equivariant row-pooled AdamW, verified to `< 10`<sup>`-10`</sup> in float64 unit tests), `detach_only_linear`, `fold_hadasmooth_weight`, and `ToyTrunkAndHead(..., tied_dual_hadamard=True)` implementing Symmetric Dual-Hadamard Tying (`x`<sub>`t`</sub><sup>`(0)`</sup> `= W`<sub>`t,:`</sub> `H`, `ℓ`<sub>`t`</sub> `= (h`<sub>`t`</sub> `H`<sup>`⊤`</sup>`) W`<sup>`⊤`</sup>, folding via `W`<sub>`deploy`</sub> `← W H`).
+This self-contained script also provides a reusable **`RowAdam`** PyTorch optimizer (strictly O(d)-equivariant row-pooled AdamW, verified to < 10<sup>-10</sup> in float64 unit tests), `detach_only_linear`, `fold_hadasmooth_weight`, and `ToyTrunkAndHead(..., tied_dual_hadamard=True)` implementing Symmetric Dual-Hadamard Tying (x<sub>t</sub><sup>(0)</sup> = W<sub>t,:</sub> H, ℓ<sub>t</sub> = (h<sub>t</sub> H<sup>⊤</sup>) W<sup>⊤</sup>, folding via W<sub>deploy</sub> ← W H).
 
 ---
 
