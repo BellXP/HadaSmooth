@@ -1,164 +1,174 @@
-> **HadaSmooth / Incoherent Feedback Release** ([arXiv:2612.31016](https://arxiv.org/abs/2612.31016) | [Checkpoints (3-arm 9B MoE)](https://huggingface.co/BellXP/HadaSmooth)) — Built on official NVIDIA Megatron-LM `core_r0.17.0` (`v0.17.2`, commit `963bf3921`). See **[README_HADASMOOTH.md](README_HADASMOOTH.md)** for method overview, CLI flags, standalone PyTorch `RowAdam` + `HadaSmooth` reproduction, paper figure scripts, and tests.
+# Incoherent Feedback: Decoupling Common-Mode Gradients at Softmax Boundaries
 
-<div align="center">
+[![arXiv](https://img.shields.io/badge/arXiv-2612.31016-b31b1b.svg)](https://arxiv.org/abs/2612.31016)
+[![Hugging Face](https://img.shields.io/badge/Hugging%20Face-18%20Checkpoints-FFD21E.svg?logo=huggingface&logoColor=000)](https://huggingface.co/BellXP/IncoherentFeedback)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg?logo=python&logoColor=fff)](pyproject.toml)
 
-Megatron-LM and Megatron Core
-=============================
+Official PyTorch library, standalone model loaders, and reproducibility suite for **Incoherent Feedback: Decoupling Common-Mode Gradients at Softmax Boundaries** (Peng Xu, Jiacheng Sun; [arXiv:2612.31016](https://arxiv.org/abs/2612.31016)).
 
-<h4>GPU-optimized library for training transformer models at scale</h4>
+![Unified Common-Mode Gradient Law](assets/fig_mechanism_schematic.png)
 
-[![Documentation](https://img.shields.io/badge/docs-latest-brightgreen.svg?style=flat)](https://docs.nvidia.com/megatron-core/developer-guide/latest/index.html)
-[![version](https://img.shields.io/badge/release-0.15.0-green)](./CHANGELOG.md)
-[![license](https://img.shields.io/badge/license-Apache-blue)](./LICENSE)
+At any Softmax projection boundary `z = W h` trained with coordinate-wise AdamW, the token-shared activation mean `μ = E[h]` injects a rank-1 common-mode row gradient `G_A = δ̄ μᵀ` that couples back into the residual trunk. **`incoherent-feedback`** provides two zero-dependency, **exact offline-foldable** PyTorch decouplings with **zero extra parameters** and **+0.0% inference latency**:
 
-<div align="left">
+- **HadaSmooth (`HadaSmoothLinear`, `DualHadamardEmbedding`)**: inserts a fixed orthonormal Paley-I × Sylvester Hadamard rotation `H ∈ O(d)` before the LM head (and `Hᵀ` after tied input embeddings), folding offline into `W_deploy ← W H`.
+- **Router EMA Centering (`RouterEMACentering`)**: subtracts an FP64 dynamic-warmup EMA activation mean strictly before **shift-invariant Softmax MoE routers**, folding offline into a static pre-gating bias `b_fold ← b_orig − W_r μ_corr`.
 
-## About
+---
 
-This repository contains two components: **Megatron-LM** and **Megatron Core**.
+## Key Findings
 
-**Megatron-LM** is a reference example that includes Megatron Core plus pre-configured training scripts. Best for research teams, learning distributed training, and quick experimentation.
+- **9B MoE (134.2B tokens, mHC + MLA):** HadaSmooth reduces late-layer top-1 channel energy share by **54×** (`0.2837 → 0.00526`; **207×** with frozen final γ) and peak residual magnitude by **8.5×** (`84.8 → 9.97`). On 8-task zero-shot `lm-evaluation-harness`, HadaSmooth gains **+8.5 pp** at zero inference overhead (`W_deploy ← W H` folded: `51.28% → 59.78%` native `res_int8`, `47.04% → 55.54%` W8A4) and **+10.2 pp** when paired with matched online Hadamard rotations (`fc2` online `H`: `47.93% → 58.12%` W8A4). With folded SmoothQuant, static W8A8 reaches **60.56%** (`+10.86 pp` over Baseline `49.70%`), beating 215-op full online rotations (`59.73%`) at **0.0%** L20X latency overhead.
+- **3B-A0.5B Standard MoE Dichotomy (15 arms, 10.0B tokens/arm):** EMA centering cuts No-Aux Softmax router Term A by **836×** and eliminates dead experts (`4.8% → 0.0%`), and compounds with HadaSmooth on Switch Softmax+Aux (`2.2757 → 2.2699` Val CE, `0.0%` dead experts, `47.22%` Avg8 BF16). By contrast, on non-shift-invariant **Sigmoid+ALF** routers, centering strips the negative sparsity anchor and causes **59.7%** rank-1 row collapse (`+0.0164` nat regression), while **HadaSmooth alone** achieves the best 3B score (`2.2595` Val CE, `47.92%` Avg8 BF16).
+- **Attention Boundary Self-Decoupling (FP64 probes):** Unrotated causal attention keys (`W_K^NoPE` in 163M GPT-2 and `W_UK` in 9B MLA) self-cancel Term A down to `5.28×10⁻¹³` and `4.19×10⁻⁷` without any intervention, whereas RoPE keys (`11.46%`–`23.04%`), queries, and values break cancellation.
 
-**Megatron Core** is a composable library with GPU-optimized building blocks for custom training frameworks. It provides transformer building blocks, advanced parallelism strategies (TP, PP, DP, EP, CP), mixed precision support (FP16, BF16, FP8, FP4), and model architectures. Best for framework developers and ML engineers building custom training pipelines.
+![3B-A0.5B MoE Router Dichotomy](assets/fig_3b_moe_dichotomy.png)
 
-**[Megatron Bridge](https://github.com/NVIDIA-NeMo/Megatron-Bridge)** provides bidirectional Hugging Face ↔ Megatron checkpoint conversion with production-ready recipes.
+---
 
-## Getting Started
+## 30-Second Quickstart
 
-**Install from PyPI:**
-
-```bash
-uv pip install megatron-core
-```
-
-**Or clone and install from source:**
+### 1. Install the Core Package
 
 ```bash
-git clone https://github.com/NVIDIA/Megatron-LM.git
-cd Megatron-LM
-uv pip install -e .
+pip install git+https://github.com/BellXP/IncoherentFeedback.git
+# Or from a local clone:
+git clone https://github.com/BellXP/IncoherentFeedback.git
+cd IncoherentFeedback
+pip install --no-deps -e .
 ```
 
-> **Note:** Building from source can use a lot of memory. If the build runs out of memory, limit parallel compilation jobs by setting `MAX_JOBS` (e.g. `MAX_JOBS=4 uv pip install -e .`).
+Requires only Python ≥ 3.9 and `torch >= 2.0` (`[hub]`, `[figures]`, and `[test]` extras are optional).
 
-For NGC container setup and all installation options, see the **[Installation Guide](https://docs.nvidia.com/megatron-core/developer-guide/latest/get-started/install.html)**.
+### 2. Drop-In Boundary Decoupling in PyTorch
 
-- **[Your First Training Run](https://docs.nvidia.com/megatron-core/developer-guide/latest/get-started/quickstart.html)** - End-to-end training examples with data preparation
-- **[Parallelism Strategies](https://docs.nvidia.com/megatron-core/developer-guide/latest/user-guide/parallelism-guide.html)** - Scale training across GPUs with TP, PP, DP, EP, and CP
-- **[Contribution Guide](https://docs.nvidia.com/megatron-core/developer-guide/latest/developer/contribute.html)** - How to contribute to Megatron Core
+```python
+from incoherent_feedback import (
+    DualHadamardEmbedding,
+    HadaSmoothLinear,
+    RouterEMACentering,
+    apply_hadasmooth,
+    fold_hadamard_weights,
+)
 
-# Latest News
+# (a) LM head & tied input embeddings (HadaSmooth)
+model = apply_hadasmooth(model)          # auto-detects tied vs. untied embeddings
+# ... pretrain or fine-tune ...
+model = fold_hadamard_weights(model)     # offline W_deploy <- W @ H; zero runtime ops
 
-- **[2026/03]** **Deprecating Python 3.10 support:** We're officially dropping Python 3.10 support with the upcoming 0.17.0 release. Downstream applications must raise their lower boundary to 3.12 to stay compatible with MCore.
-- **[2026/01]** **[Dynamic Context Parallelism](https://developer.nvidia.com/blog/speeding-up-variable-length-training-with-dynamic-context-parallelism-and-nvidia-megatron-core/)** - Up to 1.48x speedup for variable-length sequence training with adaptive CP sizing.
-- **[2025/12]** **Megatron Core development has moved to GitHub!** All development and CI now happens in the open. We welcome community contributions.
-- **[2025/10]** **[Megatron Dev Branch](https://github.com/NVIDIA/Megatron-LM/tree/dev)** - early access branch with experimental features.
-- **[2025/10]** **[Megatron Bridge](https://github.com/NVIDIA-NeMo/Megatron-Bridge)** - Bidirectional converter for interoperability between Hugging Face and Megatron checkpoints, featuring production-ready recipes for popular models.
-- **[2025/08]** **[MoE Q3-Q4 2025 Roadmap](https://github.com/NVIDIA/Megatron-LM/issues/1729)** - Comprehensive roadmap for MoE features including DeepSeek-V3, Qwen3, advanced parallelism strategies, FP8 optimizations, and Blackwell performance enhancements.
-- **[2025/08]** **[GPT-OSS Model](https://github.com/NVIDIA/Megatron-LM/issues/1739)** - Advanced features including YaRN RoPE scaling, attention sinks, and custom activation functions are being integrated into Megatron Core.
-- **[2025/06]** **[Megatron MoE Model Zoo](https://github.com/yanring/Megatron-MoE-ModelZoo)** - Best practices and optimized configurations for training DeepSeek-V3, Mixtral, and Qwen3 MoE models with performance benchmarking and checkpoint conversion tools.
-- **[2025/05]** Megatron Core v0.11.0 brings new capabilities for multi-data center LLM training ([blog](https://developer.nvidia.com/blog/turbocharge-llm-training-across-long-haul-data-center-networks-with-nvidia-nemo-framework/)).
-
-<details>
-<summary>Previous News</summary>
-
-- **[2024/07]** Megatron Core v0.7 improves scalability and training resiliency and adds support for multimodal training ([blog](https://developer.nvidia.com/blog/train-generative-ai-models-more-efficiently-with-new-nvidia-Megatron-Core-functionalities/)).
-- **[2024/06]** Megatron Core added supports for Mamba-based models. Check out our paper [An Empirical Study of Mamba-based Language Models](https://arxiv.org/pdf/2406.07887) and [code example](https://github.com/NVIDIA/Megatron-LM/tree/ssm/examples/mamba).
-- **[2024/01 Announcement]** NVIDIA has released the core capabilities in **Megatron-LM** into [**Megatron Core**](https://github.com/NVIDIA/Megatron-LM/tree/main/megatron/core) in this repository. Megatron Core expands upon Megatron-LM's GPU-optimized techniques with more cutting-edge innovations on system-level optimizations, featuring composable and modular APIs.
-
-</details>
-
-# Project Structure
-
-```
-Megatron-LM/
-├── megatron/
-│   ├── core/                    # Megatron Core (kernels, parallelism, building blocks)
-│   │   ├── models/              # Transformer models
-│   │   ├── transformer/         # Transformer building blocks
-│   │   ├── tensor_parallel/     # Tensor parallelism
-│   │   ├── pipeline_parallel/   # Pipeline parallelism
-│   │   ├── distributed/         # Distributed training (FSDP, DDP)
-│   │   ├── optimizer/           # Optimizers
-│   │   ├── datasets/            # Dataset loaders
-│   │   ├── inference/           # Inference engines and server
-│   │   └── export/              # Model export (e.g. TensorRT-LLM)
-│   ├── training/                # Training scripts
-│   ├── legacy/                  # Legacy components
-│   ├── post_training/           # Post-training (quantization, distillation, pruning, etc.)
-│   └── rl/                      # Reinforcement learning (RLHF, etc.)
-├── examples/                    # Ready-to-use training examples
-├── tools/                       # Utility tools
-├── tests/                       # Comprehensive test suite
-└── docs/                        # Documentation
+# (b) Shift-invariant Softmax MoE router ONLY (do NOT apply to Sigmoid+ALF)
+centering = RouterEMACentering(hidden_size=1024, beta_max=0.99, warmup_offset=5.0)
+logits = router_linear(centering(hidden_states))
+centering.step()                                        # once per optimizer step
+folded_router = centering.fold_to_linear(router_linear) # b_fold = b_orig - W_r @ mu_corr
 ```
 
-# Performance Benchmarking
+### 3. Download & Run Pretrained Checkpoints
 
-For our latest performance benchmarking results, please refer to [NVIDIA Megatron Bridge Performance Summary](https://docs.nvidia.com/nemo/megatron-bridge/latest/performance-summary.html).
+All **18 checkpoints** (3 × 9B + 15 × 3B-A0.5B, ~131 GB total) live at **[BellXP/IncoherentFeedback](https://huggingface.co/BellXP/IncoherentFeedback)**. Always use `allow_patterns` to download a single arm:
 
-Our codebase efficiently trains models from 2B to 462B parameters across thousands of GPUs, achieving up to **47% Model FLOP Utilization (MFU)** on H100 clusters.
+```python
+import torch
+from huggingface_hub import snapshot_download
+from transformers import AutoTokenizer
+from models.modeling_mhc_moe import MHCMoEForCausalLM
 
-![Model table](images/model_table.png)
+path = snapshot_download(
+    repo_id="BellXP/IncoherentFeedback",
+    allow_patterns=["9B-hadasmooth/*"],
+)
+tok = AutoTokenizer.from_pretrained("deepseek-ai/DeepSeek-V3", trust_remote_code=True)
+model = MHCMoEForCausalLM.from_pretrained(
+    path, subfolder="9B-hadasmooth", device="cuda", dtype=torch.bfloat16, fold_hadamard=True
+)
+ids = torch.tensor([tok.encode("Incoherent feedback at softmax boundaries")], device="cuda")
+print(tok.decode(model.generate(ids, max_new_tokens=48)[0].tolist()))
+```
 
-**Benchmark Configuration:**
+For any 3B-A0.5B arm, import `StandardMoE3BForCausalLM` from `models/modeling_3b_moe.py` with `subfolder="3B-moe/<arm>"` and `fold_router_ema=True` (see [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) for CLI commands).
 
-- **Vocabulary size**: 131,072 tokens
-- **Sequence length**: 4096 tokens
-- **Model scaling**: Varied hidden size, attention heads, and layers to achieve target parameter counts
-- **Communication optimizations**: Fine-grained overlapping with DP (`--overlap-grad-reduce`, `--overlap-param-gather`), TP (`--tp-comm-overlap`), and PP (enabled by default)
+---
 
-**Key Results:**
+## Model Zoo (`BellXP/IncoherentFeedback`)
 
-- **6144 H100 GPUs**: Successfully benchmarked 462B parameter model training
-- **Superlinear scaling**: MFU increases from 41% to 47-48% with model size
-- **End-to-end measurement**: Throughputs include all operations (data loading, optimizer steps, communication, logging)
-- **Production ready**: Full training pipeline with checkpointing and fault tolerance
-- *Note: Performance results measured without training to convergence*
+### 9B mHC + MLA MoE Suite (134.2B tokens, 8.02B total / 1.24B active)
 
-## Weak Scaling Results
+| Subfolder | Description | L24 Top-1 Share | Static W8A8 Avg8 |
+|---|---|---:|---:|
+| `9B-baseline` | Muon-trunk + AdamW-head baseline | 0.28369 | 49.70% |
+| `9B-hadasmooth` | HadaSmooth (raw W; call `fold_hadamard()`) | 0.00526 | 60.45% |
+| `9B-hadasmooth-frozen-gamma` | HadaSmooth + frozen final γ (raw W; call `fold_hadamard()`) | 0.00137 | 60.56% |
 
-Our weak scaled results show superlinear scaling (MFU increases from 41% for the smallest model considered to 47-48% for the largest models); this is because larger GEMMs have higher arithmetic intensity and are consequently more efficient to execute.
+Static W8A8 averages 8 zero-shot tasks; baseline row is native plain quantization while both HadaSmooth rows include folded SmoothQuant at zero runtime Hadamard ops. Full 41-row matrix and matched `fc2` online-H table are in [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md).
 
-![Weak scaling](images/weak_scaling.png)
+### 3B-A0.5B Standard MoE Suite (15 Arms, 10.0B FineWeb-Edu tokens/arm)
 
-## Strong Scaling Results
+| Subfolder (`3B-moe/<arm>`) | Routing Regime | Method | Val CE | Dead % |
+|---|---|---|---:|---:|
+| `noaux-baseline` | No-Aux Softmax | Baseline | 2.2670 | 4.79% |
+| `noaux-learnable-bias` | No-Aux Softmax | Learnable bias | 2.2676 | 5.18% |
+| `noaux-router-hadamard` | No-Aux Softmax | Router H | 2.2672 | 3.91% |
+| `noaux-batchmean-oracle` | No-Aux Softmax | Batch-mean oracle | 2.2696 | 0.10% |
+| `noaux-router-ema` | No-Aux Softmax | Router EMA | 2.2691 | 0.00% |
+| `shared-noaux-baseline` | 1-Shared + Top-7 | Baseline | 2.2618 | 2.34% |
+| `shared-noaux-router-ema` | 1-Shared + Top-7 | Router EMA | 2.2628 | 0.10% |
+| `switch-baseline` | Switch Softmax+Aux | Baseline | 2.2757 | 0.00% |
+| `switch-router-ema` | Switch Softmax+Aux | Router EMA | 2.2754 | 0.00% |
+| `switch-hadasmooth` | Switch Softmax+Aux | HadaSmooth (pre-folded) | 2.2712 | 0.00% |
+| `switch-hadasmooth-router-ema` | Switch Softmax+Aux | HadaSmooth + Router EMA | 2.2699 | 0.00% |
+| `sigmoid-alf-baseline` | Sigmoid+ALF | Baseline | 2.2606 | 0.00% |
+| `sigmoid-alf-hadasmooth` | Sigmoid+ALF | HadaSmooth (pre-folded) | 2.2595 | 0.00% |
+| `sigmoid-alf-router-ema-pinned` | Sigmoid+ALF | Diagnostic only (collapse) | 2.2770 | 0.00% |
+| `sigmoid-alf-hadasmooth-router-ema-pinned` | Sigmoid+ALF | Diagnostic only (collapse) | 2.2753 | 0.00% |
 
-We also strong scaled the standard GPT-3 model (our version has slightly more than 175 billion parameters due to larger vocabulary size) from 96 H100 GPUs to 4608 GPUs, using the same batch size of 1152 sequences throughout. Communication becomes more exposed at larger scale, leading to a reduction in MFU from 47% to 42%.
+> **Diagnostic warning:** The two `*-pinned` subfolders are Proposition 2(iii) boundary-test checkpoints demonstrating that zero-mean EMA centering collapses non-shift-invariant Sigmoid+ALF routers (`59.7%`–`60.8%` rank-1 row share). Do **not** deploy them.
 
-![Strong scaling](images/strong_scaling.png)
+---
 
-# Roadmaps
+## Repository Structure
 
-- **[MoE Roadmap](https://github.com/NVIDIA/Megatron-LM/issues/1729)** - DeepSeek-V3, Qwen3, advanced parallelism, FP8 optimizations, and Blackwell enhancements
+```text
+IncoherentFeedback/
+├── incoherent_feedback/          # Zero-dependency pure-PyTorch core package
+│   ├── __init__.py               # Public exports (v2.0.0)
+│   ├── lm_head.py                # HadaSmoothLinear, DualHadamardEmbedding, fwht, folding, RowAdam
+│   └── router_ema.py             # RouterEMACentering (FP64 dynamic-warmup EMA + folding)
+├── models/                       # Standalone pure-PyTorch checkpoint loaders
+│   ├── modeling_mhc_moe.py       # 9B mHC + MLA MoE loader & Table 1 / Table 2 CLI
+│   └── modeling_3b_moe.py        # 3B-A0.5B Standard MoE loader & fold-check CLI
+├── examples/
+│   ├── lm_head/                  # 3-link repro, eval_lm_harness, 163M & attention Term-A probes
+│   │   └── megatron_patch/       # Reference Megatron-LM kernels & monitors (BSD-3 notice)
+│   ├── moe_router/               # 15-arm 3B-A0.5B training, probing, and evaluation suite
+│   └── paper_figures/            # All 7 paper figure scripts + bundled data/ & InterPlot TTFs
+├── tests/
+│   └── test_incoherent_feedback.py  # CPU-only unit tests for both modules
+├── assets/                       # Hero figures rendered in README
+├── docs/
+│   └── EXPERIMENTS.md            # Full metric tables, latency benchmarks & reproduction guide
+└── pyproject.toml                # Pure-Python wheel metadata (incoherent-feedback 2.0.0)
+```
 
-# Resources
+---
 
-## Getting Help
+## Release History
 
-- 📖 **[Documentation](https://docs.nvidia.com/megatron-core/developer-guide/latest/index.html)** - Official documentation
-- 🐛 **[Issues](https://github.com/NVIDIA/Megatron-LM/issues)** - Bug reports and feature requests
+- **`v2.0`** *(current `main`)*: Unified `incoherent-feedback` pure-PyTorch package, 15-arm 3B-A0.5B MoE suite, `models/` standalone loaders, all 7 publication figures, and updated repo name `BellXP/IncoherentFeedback`.
+- **`v1.1-checkpoints`**: Standalone 9B MoE checkpoint loader and full legacy Megatron-LM `v0.17.2` fork tree.
+- **`v1.0-arxiv`**: Initial arXiv release (`arXiv:2612.31016`, HadaSmooth LM-head rotation on Megatron-LM `v0.17.2`).
 
-## Contributing
+See **[docs/EXPERIMENTS.md](docs/EXPERIMENTS.md)** for full benchmark tables, L20X CUTLASS INT8 latency numbers, unit-test commands, and paper-figure regeneration.
 
-We ❤️ contributions! Ways to contribute:
-
-- 🐛 **Report bugs** - Help us improve reliability
-- 💡 **Suggest features** - Shape the future of Megatron Core
-- 📝 **Improve docs** - Make Megatron Core more accessible
-- 🔧 **Submit PRs** - Contribute code improvements
-
-**→ [Contributing Guide](https://docs.nvidia.com/megatron-core/developer-guide/latest/developer/contribute.html)**
+---
 
 ## Citation
 
-If you use Megatron in your research or project, we appreciate that you use the following citations:
-
 ```bibtex
-@article{megatron-lm,
-  title={Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism},
-  author={Shoeybi, Mohammad and Patwary, Mostofa and Puri, Raul and LeGresley, Patrick and Casper, Jared and Catanzaro, Bryan},
-  journal={arXiv preprint arXiv:1909.08053},
-  year={2019}
+@article{xu2026incoherent,
+  title={Incoherent Feedback: Decoupling Common-Mode Gradients at Softmax Boundaries},
+  author={Xu, Peng and Sun, Jiacheng},
+  journal={arXiv preprint arXiv:2612.31016},
+  year={2026},
+  url={https://arxiv.org/abs/2612.31016}
 }
 ```
